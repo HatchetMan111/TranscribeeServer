@@ -507,12 +507,14 @@ verify_stack() {
   STAGE="Verifikation"
   local ok=1 i active=0 http_ok=0 code="" svcs="" s missing=0
 
-  for i in $(seq 1 20); do
+  # Nach einem Reboot wartet die oneshot-Unit (docker compose up inkl.
+  # Backend-Health) auf belasteten Hosts auch mal 60-120 s – daher großzügig.
+  for i in $(seq 1 60); do
     if pct exec "$CT_ID" -- systemctl is-active --quiet "$SERVICE_NAME" 2>/dev/null; then
       active=1
       break
     fi
-    sleep 2
+    sleep 3
   done
   if ((active)); then
     msg_ok "systemd-Service ${SERVICE_NAME} ist aktiv"
@@ -521,7 +523,7 @@ verify_stack() {
     ok=0
   fi
 
-  for i in $(seq 1 30); do
+  for i in $(seq 1 60); do
     code="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 10 \
       "http://${CT_IP_ADDR}:${UI_PORT}/api/v1/config/" 2>/dev/null || true)"
     if [[ "$code" == "200" ]]; then
