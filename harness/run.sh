@@ -624,7 +624,7 @@ run_case timeout 60 "$MK/mock-runner.sh" --id 160 --yes
 assert_exit 0 "$LAST_RC"
 assert_out "Storage automatisch gewählt: local-lvm"
 assert_calls 1 "pct create 160"
-assert_calls 1 "--rootfs local-lvm:16"
+assert_calls 1 "--rootfs local-lvm:12"
 assert_calls 1 "--hostname transcribee"
 assert_calls 1 "--unprivileged 1"
 assert_calls 1 "--features nesting=1,keyctl=1"
@@ -647,7 +647,7 @@ reset_state
 run_case timeout 60 "$MK/mock-runner.sh" --id 162 --yes
 assert_exit 0 "$LAST_RC"
 assert_out "Storage automatisch gewählt: local ("
-assert_calls 1 "--rootfs local:16"
+assert_calls 1 "--rootfs local:12"
 
 t "Template fehlt in local → pveam download"
 reset_state

@@ -66,8 +66,8 @@ bash install/transcribee.sh
 - Proxmox VE 8.x/9.x, root auf dem Host
 - Internetzugang des Hosts (Template, Installer-Dateien) und des CT (Docker-Apt-Repo, Images,
   später Modell-Downloads von HuggingFace)
-- Empfohlen: **≥ 20 GB** freien Storage für die Installation (16 GB Default reichen für OS,
-  Images und kleine Modelle; bei Uploads/`large`-Modell vergrößern)
+- Empfohlen: **≥ 16 GB** freien Storage für die Installation (12 GB Default reichen für OS,
+  Images und kleine Modelle; bei Uploads/`large`-Modell per `--disk 20`/`24` vergrößern)
 - Kein GPU-Passthrough nötig – der Worker ist CPU-only (faster-whisper); GPU wird vom
   Upstream-Image nicht unterstützt.
 
@@ -82,7 +82,7 @@ bash transcribee.sh [OPTIONEN]
   --cores N            vCPU (Default: 4)
   --memory MB          RAM in MB (Default: 4096)
   --swap MB            Swap in MB (Default: 2048)
-  --disk GB            Disk in GB (Default: 16)
+  --disk GB            Disk in GB (Default: 12)
   --storage NAME       Storage (Default: auto – Thin-Pool mit Reserve, sonst dir)
   --template-store N   Template-Storage (Default: local)
   --bridge NAME        Netzwerk-Bridge (Default: vmbr0)
@@ -106,7 +106,7 @@ bash transcribee.sh [OPTIONEN]
 Beispiele:
 
 ```bash
-# Standard: 4 vCPU, 4 GB RAM, 16 GB Disk, DHCP, Port 8793
+# Standard: 4 vCPU, 4 GB RAM, 12 GB Disk, DHCP, Port 8793
 bash install/transcribee.sh
 
 # Größer für das large-Modell (6–8 GB RAM)
@@ -126,9 +126,9 @@ bash install/transcribee.sh --id 150 --uninstall
 
 | Lastprofil | vCPU | RAM | Disk |
 |---|---|---|---|
-| leicht (Stack + tiny/base-Modell, Test/kleine Dateien) | 2 | 2048–3072 MB | 12 GB |
-| **Default** (small-Modell, normale Dateien) | **4** | **4096 MB** | **16 GB** |
-| large-Modell / viele Uploads | 4–6 | 6144–8192 MB | 24 GB+ |
+| leicht (Stack + tiny/base-Modell, Test/kleine Dateien) | 2 | 2048–3072 MB | 10 GB |
+| **Default** (small-Modell, normale Dateien) | **4** | **4096 MB** | **12 GB** |
+| large-Modell / viele Uploads | 4–6 | 6144–8192 MB | 20–24 GB+ |
 
 Der Worker läuft **CPU-only** (PyTorch aus dem `pytorch-cpu`-Index): Transkription ist
 CPU-lastig, `tiny`/`base` gehen flott von der Hand, `small` ist der übliche Kompromiss,
