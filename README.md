@@ -210,8 +210,23 @@ Ohne `--update` auf einem bestehenden CT startet der Installer automatisch den U
   `pct create`-Fehlerkette, Uninstall, Update auf nicht existierenden CT).
 - **Mobile-UI-Check:** `harness/ui_check.py` (Playwright/Chromium, 320–430 px, Login + Home + /new) → 0 Probleme nach CSS-Patch.
 
-**Live-Test auf Proxmox VE:** _wird nach dem Test hier mit Datum, Host, CT-ID, IP, Port,
-Exit-Codes, Reboot- und Update-Ergebnis ergänzt._
+**Real auf Proxmox VE 9.1.1 getestet (2026-12-21, ProxSmartHome 10.120.1.11, Installer-Commit `13adc7f`):**
+- Frischer Install über den veröffentlichten One-Liner
+  (`raw.githubusercontent.com/HatchetMan111/TranscribeeServer/main/install/transcribee.sh`) → **Exit 0**
+- CT **113** `transcribee` @ **10.120.1.173:8793**, unprivileged, `onboot: 1`,
+  Features `nesting=1,keyctl=1`, Storage `local` (12 GB; Auto-Wahl wegen Thin-Pool-Reserve),
+  4 vCPU / 4096 MB RAM
+- `systemctl is-active transcribee` = **active**; `GET /api/v1/config/` = **200**;
+  Container `backend worker db redis` laufen; Worker-`last_seen` aktuell
+- **Transkriptions-Test:** 1-s-WAV, Modell `tiny`, Sprache `de` → `REENCODE`, `TRANSCRIBE`,
+  `IDENTIFY_SPEAKERS` alle `COMPLETED` (Worker lud das Modell ins Volume)
+- **Reboot-Test** (`--reboot-test` über denselben One-Liner): nach Timeout-Fix (`13adc7f`,
+  systemd-Wartezeit bis 180 s auf belastetem Host) **Exit 0**, Service wieder `active`,
+  HTTP `200`, Container laufen, IP unverändert
+- **Update-Test** (`--update` über denselben One-Liner): **Exit 0**, `.env` und
+  `admin-credentials.txt` SHA-256 unverändert, Images neu gezogen, Service + HTTP grün
+- **UI-Mobile-Check:** 0 Probleme bei 320 / 360 / 375 / 390 / 414 / 430 px (Login, Home, `/new`)
+- Logs auf dem Host: `/root/transcribee-live-install.log`, `-reboot2.log`, `-update.log`
 
 ## Bekannte Stolpersteine
 
