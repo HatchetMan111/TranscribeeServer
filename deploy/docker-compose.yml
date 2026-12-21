@@ -1,0 +1,76 @@
+# Transcribee web – korrigierter Selfhosting-Stack für den LXC-Installer.
+#
+# Gegenüber packaging/compose-deploy.yml aus dem Upstream-Repo
+# (bugbakery/transcribee) wurden diese Lücken geschlossen:
+#   1. WORKER_TOKEN_PATH gesetzt -> das Backend legt das Worker-Token beim
+#      ersten Start selbst an (sonst fehlt die Datei, die der Worker erwartet).
+#   2. Storage- und Modell-Volumes -> Uploads und Whisper-/SpeechBrain-Modelle
+#      überleben Container-Recreate.
+#   3. SECRET_KEY und POSTGRES_PASSWORD kommen aus /opt/transcribee/.env.
+#   4. Healthchecks für Backend und Postgres mit definierten Wartezeiten.
+#   5. restart: unless-stopped für alle Dienste.
+name: transcribee
+
+services:
+  backend:
+    image: ${TRANSCRIBEE_IMAGE:-ghcr.io/bugbakery/transcribee:latest}
+    environment:
+      TRANSCRIBEE_BACKEND_DATABASE_URL: postgresql://transcribee:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD fehlt in .env}@db:5432/transcribee
+      REDIS_URL: redis://redis
+      WORKER_TOKEN_PATH: /var/transcribee/worker_token/token.txt
+      SECRET_KEY: ${SECRET_KEY:?SECRET_KEY fehlt in .env}
+    ports:
+      - "0.0.0.0:${HOST_PORT:-8793}:8000"
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_started
+    volumes:
+      - storage:/var/transcribee/storage
+      - worker_token:/var/transcribee/worker_token
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:8000/api/v1/config/ >/dev/null || exit 1"]
+      interval: 5s
+      timeout: 5s
+      retries: 24
+      start_period: 10s
+    restart: unless-stopped
+
+  worker:
+    image: ${TRANSCRIBEE_WORKER_IMAGE:-ghcr.io/bugbakery/transcribee-worker:latest}
+    environment:
+      MODELS_DIR: /var/transcribee/models
+    depends_on:
+      backend:
+        condition: service_healthy
+    volumes:
+      - worker_token:/var/transcribee/worker_token
+      - models:/var/transcribee/models
+    command: --coordinator http://backend:8000 --token-file /var/transcribee/worker_token/token.txt
+    restart: unless-stopped
+
+  db:
+    image: postgres:18
+    environment:
+      POSTGRES_USER: transcribee
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD fehlt in .env}
+      POSTGRES_DB: transcribee
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -d transcribee -U transcribee"]
+      interval: 1s
+      timeout: 5s
+      retries: 30
+    volumes:
+      - postgres_data:/var/lib/postgresql
+    restart: unless-stopped
+
+  redis:
+    image: redis:8
+    restart: unless-stopped
+
+volumes:
+  postgres_data:
+  storage:
+  worker_token:
+  models:
