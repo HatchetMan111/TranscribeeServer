@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # =============================================================================
-#  🧪 Transcribee-Proxmox – Mock-Harness
+#  🧪 TranscribeeServer – Mock-Harness
 #
 #  Testet install/transcribee.sh + install/transcribee-inner.sh End-to-End
 #  gegen eine gemockte Proxmox-/Docker-Umgebung:
@@ -732,8 +732,8 @@ cp "$SCRIPT" "$MK/solo/transcribee.sh"
 # SCRIPT zeigt im Runner auf das Solo-Skript → kein lokales Inner/Compose daneben
 SCRIPT="$MK/solo/transcribee.sh" run_case timeout 120 "$MK/mock-runner.sh" --id 173
 assert_exit 0 "$LAST_RC"
-assert_calls 1 "raw.githubusercontent.com/HatchetMan111/Transcribee-Proxmox/main/install/transcribee-inner.sh"
-assert_calls 1 "raw.githubusercontent.com/HatchetMan111/Transcribee-Proxmox/main/deploy/docker-compose.yml"
+assert_calls 1 "raw.githubusercontent.com/HatchetMan111/TranscribeeServer/main/install/transcribee-inner.sh"
+assert_calls 1 "raw.githubusercontent.com/HatchetMan111/TranscribeeServer/main/deploy/docker-compose.yml"
 assert_out "Lade Installer-Dateien von GitHub"
 
 t "Idempotenz: bestehender CT ohne --update → Update-Pfad"

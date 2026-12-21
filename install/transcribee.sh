@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # =============================================================================
 #  🎤 Transcribee – Proxmox VE One-Liner Installer (Community-Scripts-Stil)
-#  Installer-Repo: https://github.com/HatchetMan111/Transcribee-Proxmox
+#  Installer-Repo: https://github.com/HatchetMan111/TranscribeeServer
 #  Upstream:       https://github.com/bugbakery/transcribee (AGPL-3.0)
 #
 #  Legt einen unprivilegierten Debian-12-LXC an (Docker CE + Compose-Plugin,
@@ -16,7 +16,7 @@
 #  in /opt/transcribee/.env (0600) und legt automatisch einen Admin-Benutzer an.
 #
 #  Aufruf auf dem Proxmox-Host (root):
-#    bash -c "$(wget -qLO - https://raw.githubusercontent.com/HatchetMan111/Transcribee-Proxmox/main/install/transcribee.sh)"
+#    bash -c "$(wget -qLO - https://raw.githubusercontent.com/HatchetMan111/TranscribeeServer/main/install/transcribee.sh)"
 #  Mit Optionen (hinter dem schließenden Anführungszeichen):
 #    ... " --id 115 --port 8793 --memory 4096
 #  Update / Status / Reboot-Test / Deinstall:
@@ -28,9 +28,9 @@ APP_DISPLAY="Transcribee"
 APP_SLUG="transcribee"
 INSTALLER_VERSION="1.0.0"
 UPSTREAM_URL="https://github.com/bugbakery/transcribee"
-REPO_URL="https://github.com/HatchetMan111/Transcribee-Proxmox"
+REPO_URL="https://github.com/HatchetMan111/TranscribeeServer"
 REPO_REF="main"
-RAW_BASE="https://raw.githubusercontent.com/HatchetMan111/Transcribee-Proxmox/${REPO_REF}"
+RAW_BASE="https://raw.githubusercontent.com/HatchetMan111/TranscribeeServer/${REPO_REF}"
 
 DEFAULT_OS="debian-12-standard"
 FEATURES="nesting=1,keyctl=1"

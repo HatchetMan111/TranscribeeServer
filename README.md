@@ -1,4 +1,4 @@
-# Transcribee-Proxmox
+# TranscribeeServer
 
 Einzeiler-Installer im Stil der [Proxmox VE Helper-Scripts](https://community-scripts.github.io/ProxmoxVE)
 für **[transcribee](https://github.com/bugbakery/transcribee)** (AGPL-3.0) – selbst gehostete
@@ -49,20 +49,20 @@ Docker CE + Compose-Plugin und betreibt dort **transcribee web** als Docker-Comp
 Auf dem **Proxmox-Host** als root:
 
 ```bash
-bash -c "$(wget -qLO - https://raw.githubusercontent.com/HatchetMan111/Transcribee-Proxmox/main/install/transcribee.sh)"
+bash -c "$(wget -qLO - https://raw.githubusercontent.com/HatchetMan111/TranscribeeServer/main/install/transcribee.sh)"
 ```
 
 Mit Optionen (direkt hinter dem schließenden Anführungszeichen):
 
 ```bash
-bash -c "$(wget -qLO - https://raw.githubusercontent.com/HatchetMan111/Transcribee-Proxmox/main/install/transcribee.sh)" -- --id 150 --port 8793 --memory 4096
+bash -c "$(wget -qLO - https://raw.githubusercontent.com/HatchetMan111/TranscribeeServer/main/install/transcribee.sh)" -- --id 150 --port 8793 --memory 4096
 ```
 
 Alternativ lokal:
 
 ```bash
-git clone https://github.com/HatchetMan111/Transcribee-Proxmox.git
-cd Transcribee-Proxmox
+git clone https://github.com/HatchetMan111/TranscribeeServer.git
+cd TranscribeeServer
 bash install/transcribee.sh
 ```
 
@@ -184,7 +184,7 @@ durchgereicht werden (`Upgrade`, `Connection: upgrade`). Für reines LAN reicht 
 
 ```bash
 # Update: neue Images ziehen, Compose/Unit aktualisieren, .env + Volumes bleiben
-bash -c "$(wget -qLO - https://raw.githubusercontent.com/HatchetMan111/Transcribee-Proxmox/main/install/transcribee.sh)" -- --id <CTID> --update
+bash -c "$(wget -qLO - https://raw.githubusercontent.com/HatchetMan111/TranscribeeServer/main/install/transcribee.sh)" -- --id <CTID> --update
 
 # Status
 ... -- --id <CTID> --status

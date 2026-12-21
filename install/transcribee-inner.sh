@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # =============================================================================
-#  Transcribee-Proxmox – Inner-Installer (läuft als root im LXC)
+#  TranscribeeServer – Inner-Installer (läuft als root im LXC)
 #
 #  Wird vom Host-Installer (install/transcribee.sh) per `pct exec` gestartet.
 #  Aufgaben:
