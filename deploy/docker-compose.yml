@@ -29,6 +29,8 @@ services:
     volumes:
       - storage:/var/transcribee/storage
       - worker_token:/var/transcribee/worker_token
+      # Mobile-CSS-Patch (vom Installer aus index.html des Images erzeugt)
+      - ./index-patched.html:/app/backend/public/index.html:ro
     healthcheck:
       test: ["CMD-SHELL", "curl -fsS http://localhost:8000/api/v1/config/ >/dev/null || exit 1"]
       interval: 5s

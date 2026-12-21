@@ -27,6 +27,11 @@ Docker CE + Compose-Plugin und betreibt dort **transcribee web** als Docker-Comp
   3. **Zufalls-Secrets**: `POSTGRES_PASSWORD` und `SECRET_KEY` werden beim ersten Lauf in
      `/opt/transcribee/.env` (0600) erzeugt und bleiben bei Updates erhalten.
   4. Healthchecks für Backend und Postgres, `restart: unless-stopped` für alle Dienste.
+  5. **Mobile-CSS-Patch:** Die Upstream-UI hat auf schmalen Displays zwei Überläufe (Login-Dialog
+     mit festen 384 px, verstecktes Datei-Input auf `/new`). Der Installer extrahiert die
+     `index.html` aus dem Backend-Image, injiziert einen kleinen CSS-Fix (Dialog auf Viewport
+     begrenzen, Datei-Input einfassen, `overflow-x: clip`) und bind-mountet die gepatchte Datei
+     nach `/app/backend/public/index.html` – das Image selbst bleibt unverändert.
 - **Automatischer Admin-Benutzer:** `admin` mit Zufallspasswort (oder `--admin-user` /
   `--admin-password`), Zugangsdaten in `/opt/transcribee/admin-credentials.txt` (0600) im CT
   und `/root/transcribee-admin-credentials.txt` auf dem Host.
@@ -198,12 +203,12 @@ Ohne `--update` auf einem bestehenden CT startet der Installer automatisch den U
 
 - `bash -n install/transcribee.sh install/transcribee-inner.sh`
 - `shellcheck -S warning install/transcribee.sh install/transcribee-inner.sh`
-- **Mock-Harness:** `bash harness/run.sh` → **140/140 grün** (gemockte Proxmox-/Docker-Umgebung:
+- **Mock-Harness:** `bash harness/run.sh` → **145/145 grün** (gemockte Proxmox-/Docker-Umgebung:
   Hilfe/Argumente, Storage-Auswahl inkl. Reserve-Regel, Template-Download, frischer Install,
   Admin-Anlage/-Existenz, One-Liner-Asset-Download, Idempotenz/Update mit Hash-Vergleich,
   Update per Hostname, Status, Reboot-Test gut/kaputt, Worker-/Backend-/HTTP-Fehler,
   `pct create`-Fehlerkette, Uninstall, Update auf nicht existierenden CT).
-- **Mobile-UI-Check:** `harness/ui_check.py` (Playwright/Chromium, 320–430 px, Login + Home + /new).
+- **Mobile-UI-Check:** `harness/ui_check.py` (Playwright/Chromium, 320–430 px, Login + Home + /new) → 0 Probleme nach CSS-Patch.
 
 **Live-Test auf Proxmox VE:** _wird nach dem Test hier mit Datum, Host, CT-ID, IP, Port,
 Exit-Codes, Reboot- und Update-Ergebnis ergänzt._

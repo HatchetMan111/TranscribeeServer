@@ -467,10 +467,19 @@ case "$cmd" in
   inspect)
     if [[ -f "$HS/backend_unhealthy" ]]; then echo "starting"; else echo "healthy"; fi
     exit 0 ;;
+  run)
+    if [[ "$*" == *"/app/backend/public/index.html"* ]]; then
+      printf '<!DOCTYPE html><html><head><title>transcribee</title></head><body><div id="root"></div></body></html>\n'
+    fi
+    exit 0 ;;
   compose)
     sub="${1:-}"; shift || true
     case "$sub" in
       version) echo "Docker Compose version v2.30.0" ;;
+      config)
+        if [[ "$*" == *"--images"* ]]; then
+          printf 'ghcr.io/bugbakery/transcribee:latest\nghcr.io/bugbakery/transcribee-worker:latest\npostgres:18\nredis:8\n'
+        fi ;;
       pull|up|down) ;;
       ps)
         if [[ "$*" == *"--services"* ]]; then
@@ -680,6 +689,11 @@ assert_fcontains "$MKROOT/opt/transcribee/.env" "POSTGRES_PASSWORD="
 assert_fcontains "$MKROOT/opt/transcribee/.env" "SECRET_KEY="
 assert_fcontains "$MKROOT/opt/transcribee/docker-compose.yml" "WORKER_TOKEN_PATH: /var/transcribee/worker_token/token.txt"
 assert_fcontains "$MKROOT/opt/transcribee/docker-compose.yml" "models:/var/transcribee/models"
+assert_fcontains "$MKROOT/opt/transcribee/docker-compose.yml" "./index-patched.html:/app/backend/public/index.html:ro"
+assert_file "$MKROOT/opt/transcribee/index-patched.html"
+assert_fcontains "$MKROOT/opt/transcribee/index-patched.html" "lv-mobile-fix"
+assert_fcontains "$MKROOT/opt/transcribee/index-patched.html" "</head>"
+assert_no_file "$MKROOT/opt/transcribee/index.upstream.html"
 assert_fcontains "$MKROOT/etc/systemd/system/transcribee.service" "ExecStart=/usr/bin/docker compose up -d --remove-orphans"
 assert_fcontains "$MKROOT/opt/transcribee/admin-credentials.txt" "username=admin"
 assert_no_file "$MKROOT/tmp/transcribee-install/admin_pass"

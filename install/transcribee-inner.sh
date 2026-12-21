@@ -33,6 +33,13 @@ COMPOSE_SRC="${COMPOSE_SRC:-${BASE_DIR}/docker-compose.yml}"
 SERVICE_SRC="${SERVICE_SRC:-${BASE_DIR}/transcribee.service}"
 PASS_FILE="${PASS_FILE:-${BASE_DIR}/admin_pass}"
 
+# Mobiler CSS-Patch (wird in die index.html des Backend-Images injiziert und
+# per Bind-Mount über /app/backend/public/index.html gelegt):
+#   - Login-/New-Dialog (.w-96 = 384px) bleibt auf schmalen Displays im Viewport
+#   - verstecktes Datei-Input auf /new (absolute, w-full) läuft nicht mehr rechts raus
+#   - kein horizontales Scrollen/Overscroll der Seite
+MOBILE_FIX_CSS='<style id="lv-mobile-fix">html,body{overflow-x:clip;overscroll-behavior-x:none}@media (max-width:480px){.w-96{width:24rem!important;max-width:calc(100vw - 16px)!important}}input[type="file"].absolute{left:0!important;right:0!important;width:100%!important}</style>'
+
 STAGE="Initialisierung"
 
 msg_info() { printf '[INFO] %s\n' "$*"; }
@@ -152,16 +159,43 @@ create_env() {
   msg_ok ".env erzeugt (Zufalls-Secrets, Rechte 0600)"
 }
 
-start_stack() {
+pull_images() {
   STAGE="Images laden"
   cd "$OPT_DIR"
   docker compose pull
+  msg_ok "Images geladen"
+}
 
+prepare_mobile_patch() {
+  STAGE="Mobile-CSS-Patch vorbereiten"
+  cd "$OPT_DIR"
+  local backend_image
+  backend_image="$(docker compose config --images 2>/dev/null | grep -F 'transcribee:' | head -n1 || true)"
+  [[ -n "$backend_image" ]] || die "Backend-Image konnte nicht ermittelt werden (docker compose config --images)."
+
+  if ! docker run --rm --entrypoint cat "$backend_image" /app/backend/public/index.html \
+      > "${OPT_DIR}/index.upstream.html" 2>/dev/null || [[ ! -s "${OPT_DIR}/index.upstream.html" ]]; then
+    rm -f "${OPT_DIR}/index.upstream.html"
+    die "index.html wurde im Backend-Image nicht gefunden (${backend_image}) – Upstream-Layout geändert?"
+  fi
+
+  awk -v css="$MOBILE_FIX_CSS" '{ gsub(/<\/head>/, css "</head>"); print }' \
+    "${OPT_DIR}/index.upstream.html" > "${OPT_DIR}/index-patched.html"
+  rm -f "${OPT_DIR}/index.upstream.html"
+  if ! grep -q 'lv-mobile-fix' "${OPT_DIR}/index-patched.html"; then
+    rm -f "${OPT_DIR}/index-patched.html"
+    die "Mobile-CSS-Patch konnte nicht in index.html injiziert werden."
+  fi
+  chmod 0644 "${OPT_DIR}/index-patched.html"
+  msg_ok "Mobile-CSS-Patch in index.html injiziert (Bind-Mount)"
+}
+
+start_stack() {
   STAGE="Stack starten"
   systemctl daemon-reload
   systemctl enable "$SERVICE_NAME" >/dev/null 2>&1
   if systemctl is-active --quiet "$SERVICE_NAME"; then
-    docker compose up -d --remove-orphans
+    (cd "$OPT_DIR" && docker compose up -d --remove-orphans)
   else
     systemctl start "$SERVICE_NAME"
   fi
@@ -250,6 +284,8 @@ main() {
   install_docker
   install_files
   create_env
+  pull_images
+  prepare_mobile_patch
   start_stack
   wait_backend
   create_admin
