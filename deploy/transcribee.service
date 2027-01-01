@@ -3,6 +3,7 @@ Description=Transcribee (Docker Compose)
 Requires=docker.service
 After=docker.service network-online.target
 Wants=network-online.target
+StartLimitIntervalSec=0
 
 [Service]
 Type=oneshot
@@ -11,6 +12,8 @@ WorkingDirectory=/opt/transcribee
 ExecStart=/usr/bin/docker compose up -d --remove-orphans
 ExecStop=/usr/bin/docker compose down
 ExecReload=/usr/bin/docker compose up -d --remove-orphans
+Restart=on-failure
+RestartSec=10
 TimeoutStartSec=0
 
 [Install]

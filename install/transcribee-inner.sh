@@ -7,10 +7,14 @@
 #    - Docker CE + Compose-Plugin aus dem offiziellen Docker-Apt-Repo installieren
 #    - Korrigierte Compose-Datei + systemd-Unit nach /opt/transcribee bzw.
 #      /etc/systemd/system installieren
+#    - UI-Patch in die index.html des Backend-Images injizieren: mobiler
+#      CSS-Fix, PWA-Meta-Tags, Manifest/Icon-Mounts, Service-Worker-
+#      Registrierung und Offline-Banner (kein Fake-Offline)
 #    - .env mit Zufalls-Secrets (POSTGRES_PASSWORD, SECRET_KEY) nur beim
 #      ersten Lauf erzeugen (bleibt bei Updates erhalten)
 #    - Stack starten, auf healthy Backend warten, Admin-Benutzer anlegen
-#      (nur Install), Worker-Verbindung über worker.last_seen verifizieren
+#      (nur Install), Login mit dem Admin-Passwort verifizieren,
+#      Worker-Verbindung über worker.last_seen verifizieren
 #
 #  Umgebung (vom Host gesetzt):
 #    MODE=install|update   HOST_PORT=8793   ADMIN_USER=admin
@@ -18,6 +22,10 @@
 #    /tmp/transcribee-install/admin_pass enthält das Admin-Passwort (nur Install)
 # =============================================================================
 set -Eeuo pipefail
+
+# pct exec liefert einen minimalen PATH – Standardverzeichnisse sicherstellen
+# (bestehende PATH-Einträge zuerst, damit Test-Harness-Mocks gefunden werden).
+export PATH="${PATH:+$PATH:}/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 
 OPT_DIR="/opt/transcribee"
 ENV_FILE="${OPT_DIR}/.env"
@@ -32,13 +40,47 @@ ADMIN_USER="${ADMIN_USER:-admin}"
 COMPOSE_SRC="${COMPOSE_SRC:-${BASE_DIR}/docker-compose.yml}"
 SERVICE_SRC="${SERVICE_SRC:-${BASE_DIR}/transcribee.service}"
 PASS_FILE="${PASS_FILE:-${BASE_DIR}/admin_pass}"
+PWA_SRC_DIR="${BASE_DIR}/pwa"
 
-# Mobiler CSS-Patch (wird in die index.html des Backend-Images injiziert und
-# per Bind-Mount über /app/backend/public/index.html gelegt):
+# UI-Patch (wird in die index.html des Backend-Images injiziert und per
+# Bind-Mount über /app/backend/public/index.html gelegt):
 #   - Login-/New-Dialog (.w-96 = 384px) bleibt auf schmalen Displays im Viewport
-#   - verstecktes Datei-Input auf /new (absolute, w-full) läuft nicht mehr rechts raus
+#   - verstecktes Datei-Input auf /new (absolute, w-full) läuft nicht rechts raus
 #   - kein horizontales Scrollen/Overscroll der Seite
-MOBILE_FIX_CSS='<style id="lv-mobile-fix">html,body{overflow-x:clip;overscroll-behavior-x:none}@media (max-width:480px){.w-96{width:24rem!important;max-width:calc(100vw - 16px)!important}}input[type="file"].absolute{left:0!important;right:0!important;width:100%!important}</style>'
+#   - Offline-Banner deutlich sichtbar (online-only App, keine Fake-Daten)
+UI_FIX_CSS='<style id="lv-mobile-fix">
+html,body{overflow-x:clip;overscroll-behavior-x:none}
+@media (max-width:480px){.w-96{width:24rem!important;max-width:calc(100vw - 16px)!important}}
+input[type="file"].absolute{left:0!important;right:0!important;width:100%!important}
+#lv-offline{position:fixed;top:0;left:0;right:0;z-index:9999;background:#7c2d12;color:#fff;padding:10px 16px;padding-top:calc(10px + env(safe-area-inset-top));font:600 14px/1.4 system-ui,-apple-system,sans-serif;text-align:center;box-shadow:0 2px 10px rgba(0,0,0,.35)}
+#lv-offline[hidden]{display:none}
+@media (prefers-color-scheme:dark){#lv-offline{background:#9a3412}}
+</style>'
+
+PWA_HEAD_TAGS='<meta name="theme-color" content="#171717">
+<meta name="description" content="Audio- und Videodateien transkribieren, Sprecher erkennen und Transkripte im Browser bearbeiten.">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="apple-touch-icon" href="/icons/apple-touch-icon-180.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="Transcribee">
+<meta name="mobile-web-app-capable" content="yes">'
+
+PWA_BODY_TAGS='<div id="lv-offline" role="status" aria-live="polite" hidden>Offline: Keine Verbindung zum Transcribee-Server. Transkription und Bearbeitung brauchen eine Verbindung – bitte Netzwerk prüfen und die Seite neu laden.</div>
+<script id="lv-pwa-init">
+(function () {
+  var banner = document.getElementById("lv-offline");
+  function update() { if (banner) { banner.hidden = navigator.onLine; } }
+  window.addEventListener("offline", update);
+  window.addEventListener("online", update);
+  update();
+  if ("serviceWorker" in navigator) {
+    window.addEventListener("load", function () {
+      navigator.serviceWorker.register("/sw.js").catch(function () {});
+    });
+  }
+})();
+</script>'
 
 STAGE="Initialisierung"
 
@@ -78,8 +120,15 @@ validate_inputs() {
   ((HOST_PORT >= 1024 && HOST_PORT <= 65535)) || die "Port außerhalb 1024-65535: $HOST_PORT"
   [[ -f "$COMPOSE_SRC" ]] || die "Compose-Datei fehlt: $COMPOSE_SRC"
   [[ -f "$SERVICE_SRC" ]] || die "Service-Unit fehlt: $SERVICE_SRC"
+  [[ -s "${PWA_SRC_DIR}/manifest.webmanifest" ]] || die "PWA-Manifest fehlt: ${PWA_SRC_DIR}/manifest.webmanifest"
+  [[ -s "${PWA_SRC_DIR}/sw.template.js" ]] || die "Service-Worker-Template fehlt: ${PWA_SRC_DIR}/sw.template.js"
+  local icon
+  for icon in icon-192.png icon-512.png icon-maskable-512.png apple-touch-icon-180.png; do
+    [[ -s "${PWA_SRC_DIR}/icons/${icon}" ]] || die "PWA-Icon fehlt: ${icon}"
+  done
   if [[ "$MODE" == "install" ]]; then
     [[ -f "$PASS_FILE" ]] || die "Admin-Passwortdatei fehlt: $PASS_FILE"
+    [[ -s "$PASS_FILE" ]] || die "Admin-Passwort ist leer."
     [[ -n "$ADMIN_USER" ]] || die "ADMIN_USER ist leer"
   fi
 }
@@ -96,16 +145,35 @@ prepare_system() {
   fi
 }
 
+apt_install_retry() {
+  local attempt=1 rc=0
+  while (( attempt <= 5 )); do
+    if apt-get -o DPkg::Lock::Timeout=60 "$@"; then
+      return 0
+    else
+      rc=$?
+    fi
+    if (( attempt < 5 )); then
+      msg_warn "apt-get $* fehlgeschlagen (Exit $rc) – neuer Versuch in 10 s (${attempt}/5)"
+      sleep 10
+    fi
+    attempt=$((attempt + 1))
+  done
+  msg_err "apt-get $* endgültig fehlgeschlagen (Exit $rc)"
+  return "$rc"
+}
+
 install_docker() {
   STAGE="Docker installieren"
-  apt-get update -qq
-  apt-get install -y -qq ca-certificates curl gnupg
+  apt_install_retry update -qq
+  apt_install_retry install -y -qq ca-certificates curl gnupg jq
 
   if command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; then
     msg_info "Docker + Compose-Plugin sind bereits installiert"
   else
     install -m 0755 -d /etc/apt/keyrings
-    curl -fsSL https://download.docker.com/linux/debian/gpg -o /etc/apt/keyrings/docker.asc
+    curl -fsSL --retry 3 --retry-delay 2 --max-time 60 \
+      https://download.docker.com/linux/debian/gpg -o /etc/apt/keyrings/docker.asc
     chmod a+r /etc/apt/keyrings/docker.asc
     # shellcheck disable=SC1091  # Systemdatei im Container
     . /etc/os-release
@@ -114,14 +182,23 @@ install_docker() {
     codename="${VERSION_CODENAME:-bookworm}"
     printf 'deb [arch=%s signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/debian %s stable\n' \
       "$arch" "$codename" > /etc/apt/sources.list.d/docker.list
-    apt-get update -qq
-    apt-get install -y -qq docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
+    apt_install_retry update -qq
+    apt_install_retry install -y -qq docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
     systemctl enable --now docker
     msg_ok "Docker CE + Compose-Plugin installiert"
   fi
 
+  apt_install_retry check
+  local pkg
+  for pkg in docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin jq; do
+    if ! dpkg -s "$pkg" >/dev/null 2>&1; then
+      die "Paket '${pkg}' fehlt nach der Installation (dpkg -s)."
+    fi
+  done
+  apt-get clean
 
-  for _ in $(seq 1 30); do
+  local attempt
+  for attempt in $(seq 1 60); do
     if docker info >/dev/null 2>&1; then
       return 0
     fi
@@ -135,7 +212,15 @@ install_files() {
   install -d -m 0750 "$OPT_DIR"
   install -m 0640 "$COMPOSE_SRC" "${OPT_DIR}/docker-compose.yml"
   install -m 0644 "$SERVICE_SRC" "$UNIT_FILE"
-  msg_ok "Compose-Datei und systemd-Unit installiert"
+
+  rm -rf "${OPT_DIR}/pwa"
+  install -d -m 0755 "${OPT_DIR}/pwa" "${OPT_DIR}/pwa/icons"
+  install -m 0644 "${PWA_SRC_DIR}/manifest.webmanifest" "${OPT_DIR}/pwa/manifest.webmanifest"
+  local icon
+  for icon in icon-192.png icon-512.png icon-maskable-512.png apple-touch-icon-180.png; do
+    install -m 0644 "${PWA_SRC_DIR}/icons/${icon}" "${OPT_DIR}/pwa/icons/${icon}"
+  done
+  msg_ok "Compose-Datei, systemd-Unit und PWA-Dateien installiert"
 }
 
 create_env() {
@@ -162,15 +247,16 @@ create_env() {
 pull_images() {
   STAGE="Images laden"
   cd "$OPT_DIR"
-  docker compose pull
+  docker compose pull --quiet
   msg_ok "Images geladen"
 }
 
-prepare_mobile_patch() {
-  STAGE="Mobile-CSS-Patch vorbereiten"
+prepare_ui_patch() {
+  STAGE="UI-Patch und PWA vorbereiten"
   cd "$OPT_DIR"
-  local backend_image
-  backend_image="$(docker compose config --images 2>/dev/null | grep -F 'transcribee:' | head -n1 || true)"
+  local backend_image refs=""
+  refs="$(docker compose config --images 2>/dev/null || true)"
+  backend_image="$(printf '%s\n' "$refs" | awk '/transcribee:/ { print; exit }')"
   [[ -n "$backend_image" ]] || die "Backend-Image konnte nicht ermittelt werden (docker compose config --images)."
 
   if ! docker run --rm --entrypoint cat "$backend_image" /app/backend/public/index.html \
@@ -179,15 +265,56 @@ prepare_mobile_patch() {
     die "index.html wurde im Backend-Image nicht gefunden (${backend_image}) – Upstream-Layout geändert?"
   fi
 
-  awk -v css="$MOBILE_FIX_CSS" '{ gsub(/<\/head>/, css "</head>"); print }' \
-    "${OPT_DIR}/index.upstream.html" > "${OPT_DIR}/index-patched.html"
+  local work="${BASE_DIR}/patch"
+  mkdir -p "$work"
+  {
+    printf '%s\n' "$UI_FIX_CSS"
+    printf '%s\n' "$PWA_HEAD_TAGS"
+  } > "${work}/head.html"
+  printf '%s\n' "$PWA_BODY_TAGS" > "${work}/body.html"
+
+  awk -v headfile="${work}/head.html" -v bodyfile="${work}/body.html" '
+    function emit(file, line) {
+      while ((getline line < file) > 0) print line
+      close(file)
+    }
+    {
+      gsub(/<meta name="viewport" content="[^"]*"[^>]*>/, "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1, viewport-fit=cover\" />")
+      if ($0 ~ /<\/head>/) emit(headfile)
+      if ($0 ~ /<\/body>/) emit(bodyfile)
+      print
+    }' "${OPT_DIR}/index.upstream.html" > "${OPT_DIR}/index-patched.html"
   rm -f "${OPT_DIR}/index.upstream.html"
-  if ! grep -q 'lv-mobile-fix' "${OPT_DIR}/index-patched.html"; then
-    rm -f "${OPT_DIR}/index-patched.html"
-    die "Mobile-CSS-Patch konnte nicht in index.html injiziert werden."
-  fi
+  rm -rf "$work"
+
+  local marker
+  for marker in lv-mobile-fix viewport-fit=cover manifest.webmanifest lv-offline serviceWorker; do
+    if ! grep -qF -- "$marker" "${OPT_DIR}/index-patched.html"; then
+      rm -f "${OPT_DIR}/index-patched.html"
+      die "UI-Patch unvollständig (Marker '${marker}' fehlt in index.html) – Upstream-Layout geändert?"
+    fi
+  done
   chmod 0644 "${OPT_DIR}/index-patched.html"
-  msg_ok "Mobile-CSS-Patch in index.html injiziert (Bind-Mount)"
+
+  local version=""
+  version="$(cat "${OPT_DIR}/index-patched.html" "${PWA_SRC_DIR}/sw.template.js" | sha256sum | cut -c1-12)"
+  [[ -n "$version" ]] || die "Cache-Version für den Service Worker konnte nicht berechnet werden."
+  sed "s/__CACHE_VERSION__/${version}/g" "${PWA_SRC_DIR}/sw.template.js" > "${OPT_DIR}/pwa/sw.js"
+  chmod 0644 "${OPT_DIR}/pwa/sw.js"
+  if grep -qF '__CACHE_VERSION__' "${OPT_DIR}/pwa/sw.js" \
+      || ! grep -qF "transcribee-shell-${version}" "${OPT_DIR}/pwa/sw.js"; then
+    rm -f "${OPT_DIR}/pwa/sw.js"
+    die "Service-Worker-Datei konnte nicht aus dem Template erzeugt werden."
+  fi
+
+  local pwa_file
+  for pwa_file in \
+    pwa/manifest.webmanifest pwa/sw.js \
+    pwa/icons/icon-192.png pwa/icons/icon-512.png \
+    pwa/icons/icon-maskable-512.png pwa/icons/apple-touch-icon-180.png; do
+    [[ -s "${OPT_DIR}/${pwa_file}" ]] || die "PWA-Datei fehlt nach Installation: ${pwa_file}"
+  done
+  msg_ok "UI-Patch in index.html injiziert + PWA-Dateien erzeugt (Cache ${version})"
 }
 
 start_stack() {
@@ -226,14 +353,22 @@ create_admin() {
     return 0
   fi
   local password out="" rc=0 had_x=0
+  chmod 600 "$PASS_FILE" 2>/dev/null || true
   password="$(cat "$PASS_FILE")"
   [[ -n "$password" ]] || die "Admin-Passwort ist leer."
-  chmod 600 "$PASS_FILE" 2>/dev/null || true
+  if [[ "$password" == *$'\n'* || "$password" == *$'\r'* ]]; then
+    die "Admin-Passwort enthält unerwartete Zeilenumbrüche."
+  fi
 
-  # Kein Passwort im Trace (--debug) ausgeben:
+  # Passwort per stdin an die Container-Shell übergeben – nicht als Argument
+  # des docker-compose-Clients (sonst in der Prozessliste sichtbar) und nicht
+  # im Trace (--debug).
   if [[ "$-" == *x* ]]; then had_x=1; fi
   set +x
-  out="$(cd "$OPT_DIR" && docker compose exec -T backend transcribee-admin create_user --user "$ADMIN_USER" --password "$password" 2>&1)" || rc=$?
+  out="$(cd "$OPT_DIR" && printf '%s\n' "$password" | \
+    docker compose exec -T backend sh -c \
+      'pw=$(cat); exec transcribee-admin create_user --user "$1" --password "$pw"' \
+      _ "$ADMIN_USER" 2>&1)" || rc=$?
   if [[ "$had_x" == "1" ]]; then set -x; fi
   rm -f "$PASS_FILE"
 
@@ -261,6 +396,44 @@ create_admin() {
   fi
 }
 
+verify_login() {
+  STAGE="Login verifizieren"
+  if [[ "$MODE" != "install" ]]; then
+    return 0
+  fi
+  if [[ ! -f "$CRED_FILE" ]]; then
+    msg_warn "Kein neuer Admin-Benutzer angelegt – Login-Prüfung übersprungen."
+    return 0
+  fi
+
+  local password="" login_json="" token="" me_json="" me_user="" had_x=0
+  if [[ "$-" == *x* ]]; then had_x=1; fi
+  set +x
+  password="$(sed -n 's/^password=//p' "$CRED_FILE")"
+  login_json="$(printf '%s' "$password" | jq -Rs --arg u "$ADMIN_USER" '{username:$u,password:.}' \
+    | curl -sS --max-time 15 -H 'Content-Type: application/json' --data-binary @- \
+      "http://localhost:${HOST_PORT}/api/v1/users/login/" 2>/dev/null || true)"
+  token="$(printf '%s' "$login_json" | jq -r '.token // empty' 2>/dev/null || true)"
+  if [[ -z "$token" ]]; then
+    if [[ "$had_x" == "1" ]]; then set -x; fi
+    die "Login-Verifikation fehlgeschlagen: POST /api/v1/users/login/ lieferte kein Token."
+  fi
+
+  me_json="$(printf 'header = "Authorization: Token %s"\n' "$token" \
+    | curl -sS --max-time 15 -K - "http://localhost:${HOST_PORT}/api/v1/users/me/" 2>/dev/null || true)"
+  me_user="$(printf '%s' "$me_json" | jq -r '.username // empty' 2>/dev/null || true)"
+  if [[ "$me_user" != "$ADMIN_USER" ]]; then
+    if [[ "$had_x" == "1" ]]; then set -x; fi
+    die "Login-Verifikation fehlgeschlagen: /api/v1/users/me/ lieferte '${me_user:-leer}' statt '${ADMIN_USER}'."
+  fi
+
+  printf 'header = "Authorization: Token %s"\n' "$token" \
+    | curl -sS --max-time 10 -X POST -o /dev/null -K - \
+      "http://localhost:${HOST_PORT}/api/v1/users/logout/" >/dev/null 2>&1 || true
+  if [[ "$had_x" == "1" ]]; then set -x; fi
+  msg_ok "Login mit Admin-Benutzer '${ADMIN_USER}' verifiziert"
+}
+
 wait_worker() {
   STAGE="Worker-Verbindung prüfen"
   local count=""
@@ -285,10 +458,11 @@ main() {
   install_files
   create_env
   pull_images
-  prepare_mobile_patch
+  prepare_ui_patch
   start_stack
   wait_backend
   create_admin
+  verify_login
   wait_worker
   rm -rf "$BASE_DIR"
   msg_ok "Transcribee (${MODE}) im Container fertig eingerichtet."

@@ -16,21 +16,27 @@
 #  in /opt/transcribee/.env (0600) und legt automatisch einen Admin-Benutzer an.
 #
 #  Aufruf auf dem Proxmox-Host (root):
-#    bash -c "$(wget -qLO - https://raw.githubusercontent.com/HatchetMan111/TranscribeeServer/main/install/transcribee.sh)"
+#    bash -c "$(wget --no-cache --no-cookies -qLO - https://raw.githubusercontent.com/HatchetMan111/TranscribeeServer/main/install/transcribee.sh)"
 #  Mit Optionen (hinter dem schließenden Anführungszeichen):
 #    ... " --id 115 --port 8793 --memory 4096
 #  Update / Status / Reboot-Test / Deinstall:
-#    ... " --update   |  ... " --status  |  ... " --reboot-test  |  ... " --uninstall
+#    ... " -- --id 115 --update   |   ... " -- --id 115 --status
+#    ... " -- --id 115 --reboot-test   |   ... " -- --id 115 --uninstall
+#
+#  Admin- und Root-Passwort: interaktiv verdeckt abfragen (leer = zufällig
+#  erzeugen) oder per ADMIN_PASSWORD / CT_PASSWORD vorgeben. Geheimnisse
+#  werden nie in Logdateien geschrieben.
 # =============================================================================
 set -Eeuo pipefail
 
 APP_DISPLAY="Transcribee"
 APP_SLUG="transcribee"
-INSTALLER_VERSION="1.0.0"
+INSTALLER_VERSION="1.1.0"
 UPSTREAM_URL="https://github.com/bugbakery/transcribee"
 REPO_URL="https://github.com/HatchetMan111/TranscribeeServer"
 REPO_REF="main"
 RAW_BASE="https://raw.githubusercontent.com/HatchetMan111/TranscribeeServer/${REPO_REF}"
+RAW_URL="${RAW_BASE}/install/transcribee.sh"
 
 DEFAULT_OS="debian-12-standard"
 FEATURES="nesting=1,keyctl=1"
@@ -65,7 +71,23 @@ TEMPLATE_VOLID=""
 ASSET_DIR=""
 SUMMARY_ADMIN_USER=""
 SUMMARY_ADMIN_PASS=""
+CT_STORAGE_ACTUAL=""
+HOST_ARCH=""
+INNER_ADMIN_CREATED=""
 SECRET_STORE="/root"
+
+# Repo-Datei|Ziel im temporären Installationsordner des CTs
+ASSET_FILES=(
+  "install/transcribee-inner.sh|transcribee-inner.sh"
+  "deploy/docker-compose.yml|docker-compose.yml"
+  "deploy/transcribee.service|transcribee.service"
+  "deploy/pwa/manifest.webmanifest|pwa/manifest.webmanifest"
+  "deploy/pwa/sw.template.js|pwa/sw.template.js"
+  "deploy/pwa/icons/icon-192.png|pwa/icons/icon-192.png"
+  "deploy/pwa/icons/icon-512.png|pwa/icons/icon-512.png"
+  "deploy/pwa/icons/icon-maskable-512.png|pwa/icons/icon-maskable-512.png"
+  "deploy/pwa/icons/apple-touch-icon-180.png|pwa/icons/apple-touch-icon-180.png"
+)
 
 if [[ -t 1 ]]; then
   C_RESET=$'\033[0m'; C_BLUE=$'\033[0;34m'; C_GREEN=$'\033[0;32m'
@@ -80,6 +102,9 @@ msg_error() { printf '%s[FAIL]%s  %s\n' "$C_RED" "$C_RESET" "$*" >&2; }
 die()       { msg_error "$*"; exit 1; }
 
 # ── Logging (vor set -u-sicherer Pfadwahl; Harness fällt auf /tmp zurück) ───
+# fd 3 bleibt das ungefilterte Terminal: nur dort erscheinen Geheimnisse
+# (Admin-/Root-Passwort einmalig im Summary), nie in der tee-Logdatei.
+exec 3>&1
 if [[ -w /var/log ]]; then LOG_DIR="/var/log"; else LOG_DIR="${TMPDIR:-/tmp}"; fi
 LOG_FILE="${LOG_FILE:-${LOG_DIR}/${APP_SLUG}-install-$(date +%F-%H%M%S)-$$.log}"
 exec > >(tee -i "$LOG_FILE") 2>&1
@@ -137,16 +162,18 @@ Optionen:
   --cores N            vCPU (Default: ${CT_CORES})
   --memory MB          RAM in MB (Default: ${CT_MEMORY})
   --swap MB            Swap in MB (Default: ${CT_SWAP})
-  --disk GB            Disk in GB (Default: ${CT_ROOTFS})
+  --disk GB            Disk in GB (Default: ${CT_ROOTFS}, min. 5)
   --storage NAME       Storage (Default: auto – Thin-Pool mit Reserve, sonst dir)
   --template-store N   Template-Storage (Default: ${TEMPLATE_STORE})
   --bridge NAME        Netzwerk-Bridge (Default: ${CT_BRIDGE})
   --ip CIDR            Statische IP, z. B. 10.120.1.150/24 (Default: DHCP)
   --gateway IP         Gateway (bei statischer IP)
-  --password PW        Root-Passwort des CT (Default: zufällig)
+  --password PW        Root-Passwort des CT (min. 8 Zeichen; Default: verdeckte
+                       Abfrage, leer = zufällig erzeugen)
   --sshkey PATH        SSH-Public-Key für root
   --admin-user NAME    Admin-Benutzer der Web-UI (Default: ${ADMIN_USER})
-  --admin-password PW  Admin-Passwort (Default: zufällig)
+  --admin-password PW  Admin-Passwort (min. 12 Zeichen; Default: verdeckte
+                       Abfrage, leer = zufällig erzeugen)
   --update             Bestehende Installation aktualisieren
   --status             Status der bestehenden Installation anzeigen
   --reboot-test        CT neu starten und Service/HTTP/Worker prüfen
@@ -157,6 +184,18 @@ Optionen:
   --debug, -x          Bash-Trace (set -x)
   -h, --help           Diese Hilfe
 
+Einzeiler (auf dem Proxmox-Host als root):
+  bash -c "\$(wget --no-cache --no-cookies -qLO - ${RAW_URL})"
+
+Mit Optionen:
+  bash -c "\$(wget --no-cache --no-cookies -qLO - ${RAW_URL})" -- --id 115 --port 8793
+
+Update / Status / Reboot-Test / Deinstall:
+  bash -c "\$(wget --no-cache --no-cookies -qLO - ${RAW_URL})" -- --id 115 --update
+  bash -c "\$(wget --no-cache --no-cookies -qLO - ${RAW_URL})" -- --id 115 --status
+  bash -c "\$(wget --no-cache --no-cookies -qLO - ${RAW_URL})" -- --id 115 --reboot-test
+  bash -c "\$(wget --no-cache --no-cookies -qLO - ${RAW_URL})" -- --id 115 --uninstall
+
 Umgebungsvariablen: CT_ID CT_HOSTNAME UI_PORT CT_CORES CT_MEMORY CT_SWAP CT_ROOTFS
                     CT_STORAGE TEMPLATE_STORE CT_BRIDGE CT_IP CT_GATEWAY
                     CT_PASSWORD CT_SSHKEY ADMIN_USER ADMIN_PASSWORD
@@ -164,28 +203,36 @@ EOF
 }
 
 parse_args() {
-  local i=1 arg="" val=""
-  while ((i <= $#)); do
-    arg="${!i}"
+  local -a args=("$@")
+  # Bei `bash -c "$(wget ...)" --id 150` landet "--id" in $0 und "150" in $1.
+  # Steht in $0 eine Option (nicht "--"), vorn einsortieren – so funktionieren
+  # Aufrufe mit und ohne "--".
+  if [[ "${0:-}" == -* && "${0:-}" != "--" ]]; then
+    args=("$0" ${args[@]+"${args[@]}"})
+  fi
+
+  local total=${#args[@]} i=0 arg="" val=""
+  while (( i < total )); do
+    arg="${args[$i]}"
+    # Überzählige Anführungszeichen/Leer-Tokens aus Copy-Paste still überspringen
     case "$arg" in
-      --update)          ACTION="update"; i=$((i + 1)) ;;
-      --status)          ACTION="status"; i=$((i + 1)) ;;
-      --reboot-test)     ACTION="reboot"; i=$((i + 1)) ;;
-      --uninstall)       ACTION="uninstall"; i=$((i + 1)) ;;
-      --dry-run)         DRY_RUN="1"; i=$((i + 1)) ;;
-      --yes|-y)          ASSUME_YES="1"; i=$((i + 1)) ;;
-      --non-interactive) NON_INTERACTIVE="1"; i=$((i + 1)) ;;
-      --debug|-x)        DEBUG="1"; i=$((i + 1)) ;;
+      ""|"'"|'"'|--) i=$((i + 1)); continue ;;
+      --update)          ACTION="update"; i=$((i + 1)); continue ;;
+      --status)          ACTION="status"; i=$((i + 1)); continue ;;
+      --reboot-test)     ACTION="reboot"; i=$((i + 1)); continue ;;
+      --uninstall)       ACTION="uninstall"; i=$((i + 1)); continue ;;
+      --dry-run)         DRY_RUN="1"; i=$((i + 1)); continue ;;
+      --yes|-y)          ASSUME_YES="1"; i=$((i + 1)); continue ;;
+      --non-interactive) NON_INTERACTIVE="1"; i=$((i + 1)); continue ;;
+      --debug|-x)        DEBUG="1"; i=$((i + 1)); continue ;;
       -h|--help)         usage; exit 0 ;;
-      --)                i=$((i + 1)) ;;
       --id|--ctid|--hostname|--port|--cores|--memory|--swap|--disk|--storage|--template-store|--bridge|--ip|--gateway|--password|--sshkey|--ssh-key|--admin-user|--admin-password)
-        if ((i + 1 > $#)); then
+        if (( i + 1 >= total )); then
           msg_error "Wert fehlt für ${arg}"
           usage
           exit 1
         fi
-        i=$((i + 1))
-        val="${!i}"
+        val="${args[$((i + 1))]}"
         case "$arg" in
           --id|--ctid)       CT_ID="$val" ;;
           --hostname)        CT_HOSTNAME="$val" ;;
@@ -204,7 +251,7 @@ parse_args() {
           --admin-user)      ADMIN_USER="$val" ;;
           --admin-password)  ADMIN_PASSWORD="$val" ;;
         esac
-        i=$((i + 1)) ;;
+        i=$((i + 2)); continue ;;
       *)
         msg_error "Unbekannte Option: ${arg}"
         usage
@@ -236,10 +283,15 @@ validate_args() {
   [[ "$CT_SWAP" =~ ^[0-9]+$ ]] || die "Ungültiger Swap-Wert: $CT_SWAP"
   ((CT_SWAP <= 1048576)) || die "Swap zu groß: $CT_SWAP"
   [[ "$CT_ROOTFS" =~ ^[0-9]+$ ]] || die "Ungültige Disk-Größe: $CT_ROOTFS"
-  ((CT_ROOTFS >= 8 && CT_ROOTFS <= 4096)) || die "Disk muss zwischen 8 und 4096 GB liegen: $CT_ROOTFS"
+  ((CT_ROOTFS >= 5 && CT_ROOTFS <= 4096)) || die "Disk muss zwischen 5 und 4096 GB liegen: $CT_ROOTFS"
   [[ "$ADMIN_USER" =~ ^[A-Za-z0-9._@-]+$ ]] || die "Ungültiger Admin-Benutzername: $ADMIN_USER"
-  if [[ -n "$ADMIN_PASSWORD" && "$ADMIN_PASSWORD" == *$'\n'* ]]; then
-    die "Admin-Passwort darf keine Zeilenumbrüche enthalten."
+  if [[ -n "$ADMIN_PASSWORD" ]]; then
+    [[ "$ADMIN_PASSWORD" != *$'\n'* ]] || die "Admin-Passwort darf keine Zeilenumbrüche enthalten."
+    (( ${#ADMIN_PASSWORD} >= 12 )) || die "Admin-Passwort muss mindestens 12 Zeichen lang sein."
+  fi
+  if [[ -n "$CT_PASSWORD" ]]; then
+    [[ "$CT_PASSWORD" != *$'\n'* ]] || die "Root-Passwort darf keine Zeilenumbrüche enthalten."
+    (( ${#CT_PASSWORD} >= 8 )) || die "Root-Passwort muss mindestens 8 Zeichen lang sein."
   fi
   if [[ -n "$CT_IP" && ! "$CT_IP" =~ ^[0-9./]+$ ]]; then
     die "Ungültige statische IP (CIDR erwartet, z. B. 10.120.1.150/24): $CT_IP"
@@ -268,7 +320,9 @@ find_ctid_by_hostname() {
 }
 
 ct_is_running() {
-  pct status "$1" 2>/dev/null | grep -q 'status: running'
+  local st=""
+  st="$(pct status "$1" 2>/dev/null || true)"
+  [[ "$st" == *"status: running"* ]]
 }
 
 write_secret_file() {
@@ -282,7 +336,8 @@ write_secret_file() {
 # ── Storage: Thin-Pools zuerst, aber nur mit Reserve ───────────────────────
 select_storage() {
   if [[ -n "$CT_STORAGE" ]]; then
-    if ! pvesm status --content rootdir 2>/dev/null | awk 'NR > 1 { print $1 }' | grep -qx "$CT_STORAGE"; then
+    if ! pvesm status --content rootdir 2>/dev/null \
+        | awk -v s="$CT_STORAGE" 'NR > 1 && $1 == s { found=1 } END { exit !found }'; then
       die "Storage '${CT_STORAGE}' existiert nicht oder unterstützt kein rootdir."
     fi
     msg_warn "Storage '${CT_STORAGE}' explizit vorgegeben – Platz/Reserve selbst geprüft?"
@@ -337,27 +392,93 @@ select_storage() {
 
 select_template() {
   STAGE="Template"
+  local arch=""
+  arch="$(dpkg --print-architecture 2>/dev/null || uname -m 2>/dev/null || true)"
+  case "$arch" in
+    x86_64) arch="amd64" ;;
+    aarch64) arch="arm64" ;;
+  esac
+  [[ "$arch" == "amd64" || "$arch" == "arm64" ]] \
+    || die "Host-Architektur '${arch:-unbekannt}' wird nicht unterstützt (amd64/arm64)."
+  HOST_ARCH="$arch"
+
   msg_info "Aktualisiere Template-Liste (pveam update)"
   pveam update >/dev/null 2>&1 || msg_warn "pveam update fehlgeschlagen – nutze vorhandene Templates."
 
-  local tpl=""
+  local tpl="" existing=""
   tpl="$(pveam available --section system 2>/dev/null \
-    | awk -v p="^${DEFAULT_OS}_" '$2 ~ p && $2 ~ /amd64/ { print $2 }' \
+    | awk -v p="^${DEFAULT_OS}_" -v a="_${HOST_ARCH}.tar" '$2 ~ p && $2 ~ a { print $2 }' \
     | sort -V | tail -n1 || true)"
+  existing="$(pveam list "$TEMPLATE_STORE" 2>/dev/null || true)"
   if [[ -z "$tpl" ]]; then
-    tpl="$(pveam list "$TEMPLATE_STORE" 2>/dev/null \
-      | grep -oE "${DEFAULT_OS}_[^ ]*amd64[^ ]*" | sort -V | tail -n1 || true)"
+    tpl="$(printf '%s\n' "$existing" \
+      | awk -v p="${DEFAULT_OS}_" -v a="_${HOST_ARCH}.tar" \
+          '{ for (i = 1; i <= NF; i++) { n = $i; sub(/^.*\//, "", n); if (index(n, p) && index(n, a)) print n } }' \
+      | sort -V | tail -n1 || true)"
   fi
-  [[ -n "$tpl" ]] || die "Kein Debian-12-Standard-Template gefunden (pveam update / Netz prüfen)."
+  [[ -n "$tpl" ]] || die "Kein Debian-12-Standard-Template für ${HOST_ARCH} gefunden (pveam update / Netz prüfen)."
 
-  if ! pveam list "$TEMPLATE_STORE" 2>/dev/null | grep -qF "$tpl"; then
+  if [[ "$existing" != *"/${tpl}"* && "$existing" != *" ${tpl}"* ]]; then
     msg_info "Lade Template ${tpl} nach ${TEMPLATE_STORE}"
     pveam download "$TEMPLATE_STORE" "$tpl"
+    existing="$(pveam list "$TEMPLATE_STORE" 2>/dev/null || true)"
   fi
 
-  TEMPLATE_VOLID="$(pveam list "$TEMPLATE_STORE" 2>/dev/null | awk '{ print $1 }' | grep -F "$tpl" | head -n1 || true)"
+  TEMPLATE_VOLID="$(printf '%s\n' "$existing" \
+    | awk -v t="$tpl" '{ for (i = 1; i <= NF; i++) { n = $i; sub(/^.*\//, "", n); if (n == t) { print $i; exit } } }')"
   [[ -n "$TEMPLATE_VOLID" ]] || die "Template ${tpl} wurde in '${TEMPLATE_STORE}' nicht gefunden."
-  msg_ok "Template: ${TEMPLATE_VOLID}"
+  msg_ok "Template: ${TEMPLATE_VOLID} (${HOST_ARCH})"
+}
+
+ask_secret() {
+  local varname=$1 label=$2 minlen=$3 value="" confirm=""
+  while true; do
+    if ! read -rsp "  ${label} (mind. ${minlen} Zeichen, leer = automatisch): " value; then
+      printf '\n'
+      return 1
+    fi
+    printf '\n'
+    if [[ -z "$value" ]]; then
+      printf -v "$varname" ''
+      return 0
+    fi
+    if (( ${#value} < minlen )); then
+      msg_warn "Mindestens ${minlen} Zeichen – bitte erneut."
+      continue
+    fi
+    if ! read -rsp "  ${label} wiederholen: " confirm; then
+      printf '\n'
+      return 1
+    fi
+    printf '\n'
+    if [[ "$value" != "$confirm" ]]; then
+      msg_warn "Eingaben stimmen nicht überein – bitte erneut."
+      continue
+    fi
+    printf -v "$varname" '%s' "$value"
+    return 0
+  done
+}
+
+collect_secrets() {
+  if [[ "$NON_INTERACTIVE" == "1" || ! -t 0 ]]; then
+    if [[ -z "$ADMIN_PASSWORD" || -z "$CT_PASSWORD" ]]; then
+      msg_info "Nicht-interaktiv: fehlende Passwörter werden zufällig erzeugt."
+    fi
+    return 0
+  fi
+  local had_x=0
+  if [[ "$-" == *x* ]]; then had_x=1; fi
+  set +x
+  msg_info "Passwörter: Eingaben werden nicht angezeigt und nicht ins Log geschrieben."
+  if [[ -z "$ADMIN_PASSWORD" ]]; then
+    ask_secret ADMIN_PASSWORD "Admin-Passwort für '${ADMIN_USER}'" 12 || die "Passwortabfrage abgebrochen."
+  fi
+  if [[ -z "$CT_PASSWORD" ]]; then
+    ask_secret CT_PASSWORD "Root-Passwort für Container ${CT_ID}" 8 || die "Passwortabfrage abgebrochen."
+  fi
+  if [[ "$had_x" == "1" ]]; then set -x; fi
+  return 0
 }
 
 generate_secrets() {
@@ -387,6 +508,8 @@ create_ct() {
   local had_x=0
   if [[ "$-" == *x* ]]; then had_x=1; fi
   set +x
+  # Kein --password: das Root-Passwort steht sonst in der Prozessliste auf dem
+  # Host. Es wird nach dem Start per stdin an chpasswd im Container übergeben.
   pct create "$CT_ID" "$TEMPLATE_VOLID" \
     --hostname "$CT_HOSTNAME" \
     --cores "$CT_CORES" \
@@ -398,12 +521,28 @@ create_ct() {
     --features "$FEATURES" \
     --onboot 1 \
     --start 1 \
-    --password "$CT_PASSWORD" \
-    --description "${APP_DISPLAY} – ${REPO_URL}"
+    --description "${APP_DISPLAY} - ${REPO_URL}"
   if [[ "$had_x" == "1" ]]; then set -x; fi
 
+  # PVE 9 übernimmt --onboot bei pct create nicht zuverlässig: explizit setzen
+  # und in pct config verifizieren.
+  pct set "$CT_ID" --onboot 1
+  local onboot=""
+  onboot="$(pct config "$CT_ID" 2>/dev/null \
+    | awk -F': ' '/^onboot:/ { gsub(/[[:space:]]/, "", $2); print $2; exit }' || true)"
+  [[ "$onboot" == "1" ]] || die "onboot=1 konnte für CT ${CT_ID} nicht verifiziert werden (Wert: '${onboot:-leer}')."
+  msg_ok "Container ${CT_ID} (${CT_HOSTNAME}) erstellt und gestartet (onboot=1)"
+}
+
+set_root_password() {
+  STAGE="Root-Passwort setzen"
+  local had_x=0
+  if [[ "$-" == *x* ]]; then had_x=1; fi
+  set +x
+  printf 'root:%s\n' "$CT_PASSWORD" | pct exec "$CT_ID" -- chpasswd
+  if [[ "$had_x" == "1" ]]; then set -x; fi
   write_secret_file "${SECRET_STORE}/${APP_SLUG}-root-password" "$CT_PASSWORD"
-  msg_ok "Container ${CT_ID} (${CT_HOSTNAME}) erstellt und gestartet"
+  msg_ok "Root-Passwort im Container gesetzt (Datei ${SECRET_STORE}/${APP_SLUG}-root-password, 0600)"
 }
 
 wait_for_ct() {
@@ -417,7 +556,8 @@ wait_for_ct() {
 
   for i in $(seq 1 90); do
     ip="$(pct exec "$CT_ID" -- ip -4 -o addr show dev eth0 2>/dev/null \
-      | awk '{ print $4 }' | cut -d/ -f1 | head -n1 || true)"
+      | awk '{ for (j = 1; j < NF; j++) if ($j == "inet" && !done) { split($(j + 1), a, "/"); print a[1]; done = 1 } }' \
+      || true)"
     if [[ -n "$ip" ]]; then
       CT_IP_ADDR="$ip"
       break
@@ -432,10 +572,10 @@ wait_for_ct() {
   msg_ok "Container-IP: ${CT_IP_ADDR}"
 }
 
-# ── Installer-Dateien (Inner-Script, Compose, Unit) in den CT bringen ───────
+# ── Installer-Dateien (Inner-Script, Compose, Unit, PWA) in den CT bringen ──
 prepare_assets() {
   STAGE="Installer-Dateien vorbereiten"
-  local tmp src_dir="" cb=""
+  local tmp src_dir="" repo_root="" cb="" entry src dest
   tmp="$(mktemp -d "${TMPDIR:-/tmp}/${APP_SLUG}-install.XXXXXX")"
   chmod 700 "$tmp"
   ASSET_DIR="$tmp"
@@ -446,29 +586,43 @@ prepare_assets() {
 
   if [[ -n "$src_dir" && -f "${src_dir}/transcribee-inner.sh" \
         && -f "${src_dir}/../deploy/docker-compose.yml" \
-        && -f "${src_dir}/../deploy/transcribee.service" ]]; then
-    cp "${src_dir}/transcribee-inner.sh" "${tmp}/transcribee-inner.sh"
-    cp "${src_dir}/../deploy/docker-compose.yml" "${tmp}/docker-compose.yml"
-    cp "${src_dir}/../deploy/transcribee.service" "${tmp}/transcribee.service"
-    msg_info "Verwende lokale Installer-Dateien aus ${src_dir}"
+        && -f "${src_dir}/../deploy/transcribee.service" \
+        && -f "${src_dir}/../deploy/pwa/manifest.webmanifest" \
+        && -f "${src_dir}/../deploy/pwa/sw.template.js" ]]; then
+    repo_root="$(cd "${src_dir}/.." && pwd)"
+    msg_info "Verwende lokale Installer-Dateien aus ${repo_root}"
+    for entry in "${ASSET_FILES[@]}"; do
+      src="${entry%%|*}"
+      dest="${entry#*|}"
+      mkdir -p "$(dirname "${tmp}/${dest}")"
+      cp "${repo_root}/${src}" "${tmp}/${dest}"
+    done
   else
     cb="$(date +%s)"
     msg_info "Lade Installer-Dateien von GitHub (${RAW_BASE})"
-    curl -fsSL --max-time 60 "${RAW_BASE}/install/transcribee-inner.sh?cb=${cb}" -o "${tmp}/transcribee-inner.sh"
-    curl -fsSL --max-time 60 "${RAW_BASE}/deploy/docker-compose.yml?cb=${cb}" -o "${tmp}/docker-compose.yml"
-    curl -fsSL --max-time 60 "${RAW_BASE}/deploy/transcribee.service?cb=${cb}" -o "${tmp}/transcribee.service"
+    for entry in "${ASSET_FILES[@]}"; do
+      src="${entry%%|*}"
+      dest="${entry#*|}"
+      mkdir -p "$(dirname "${tmp}/${dest}")"
+      curl -fsSL --retry 3 --retry-delay 2 --max-time 60 \
+        "${RAW_BASE}/${src}?cb=${cb}" -o "${tmp}/${dest}"
+    done
   fi
-  [[ -s "${tmp}/transcribee-inner.sh" && -s "${tmp}/docker-compose.yml" && -s "${tmp}/transcribee.service" ]] \
-    || die "Installer-Dateien sind leer oder unvollständig."
+  for entry in "${ASSET_FILES[@]}"; do
+    dest="${entry#*|}"
+    [[ -s "${tmp}/${dest}" ]] || die "Installer-Datei fehlt oder ist leer: ${dest}"
+  done
+  msg_ok "Installer-Dateien vorbereitet (${#ASSET_FILES[@]} Dateien)"
 }
 
 push_assets() {
-  local mode=$1
+  local mode=$1 entry dest
   STAGE="Installer-Dateien in Container übertragen"
-  pct exec "$CT_ID" -- mkdir -p /tmp/transcribee-install
-  pct push "$CT_ID" "${ASSET_DIR}/transcribee-inner.sh" /tmp/transcribee-install/transcribee-inner.sh
-  pct push "$CT_ID" "${ASSET_DIR}/docker-compose.yml" /tmp/transcribee-install/docker-compose.yml
-  pct push "$CT_ID" "${ASSET_DIR}/transcribee.service" /tmp/transcribee-install/transcribee.service
+  pct exec "$CT_ID" -- mkdir -p /tmp/transcribee-install/pwa/icons
+  for entry in "${ASSET_FILES[@]}"; do
+    dest="${entry#*|}"
+    pct push "$CT_ID" "${ASSET_DIR}/${dest}" "/tmp/transcribee-install/${dest}"
+  done
   if [[ "$mode" == "install" ]]; then
     (
       umask 077
@@ -492,14 +646,20 @@ run_inner() {
   if [[ "$NON_INTERACTIVE" == "1" ]]; then envs+=(NON_INTERACTIVE=1); fi
 
   STAGE="Container-Installer (${mode})"
-  pct exec "$CT_ID" -- env "${envs[@]}" bash /tmp/transcribee-install/transcribee-inner.sh
+  pct exec "$CT_ID" -- env "${envs[@]}" bash /tmp/transcribee-install/transcribee-inner.sh < /dev/null
   msg_ok "Container-Installer abgeschlossen (${mode})"
 
   if [[ "$mode" == "install" && -n "$SECRET_STORE" ]]; then
-    write_secret_file "${SECRET_STORE}/${APP_SLUG}-admin-credentials.txt" \
-      "url=http://${CT_IP_ADDR}:${UI_PORT}
+    if pct exec "$CT_ID" -- bash -c 'test -s /opt/transcribee/admin-credentials.txt' 2>/dev/null; then
+      write_secret_file "${SECRET_STORE}/${APP_SLUG}-admin-credentials.txt" \
+        "url=http://${CT_IP_ADDR}:${UI_PORT}
 username=${ADMIN_USER}
 password=${ADMIN_PASSWORD}"
+      INNER_ADMIN_CREATED="1"
+    else
+      msg_warn "Admin-Benutzer existierte bereits – das übergebene Passwort wurde nicht gesetzt."
+      INNER_ADMIN_CREATED="0"
+    fi
   fi
 }
 
@@ -539,6 +699,17 @@ verify_stack() {
     ok=0
   fi
 
+  local root_code="" manifest_code="" sw_code=""
+  root_code="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 10 "http://${CT_IP_ADDR}:${UI_PORT}/" 2>/dev/null || true)"
+  manifest_code="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 10 "http://${CT_IP_ADDR}:${UI_PORT}/manifest.webmanifest" 2>/dev/null || true)"
+  sw_code="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 10 "http://${CT_IP_ADDR}:${UI_PORT}/sw.js" 2>/dev/null || true)"
+  if [[ "$root_code" == "200" && "$manifest_code" == "200" && "$sw_code" == "200" ]]; then
+    msg_ok "Web-UI + PWA erreichbar (/, manifest.webmanifest, sw.js -> 200)"
+  else
+    msg_error "Web-UI/PWA-Check fehlgeschlagen (/: ${root_code:-?}, manifest: ${manifest_code:-?}, sw.js: ${sw_code:-?})"
+    ok=0
+  fi
+
   svcs="$(pct exec "$CT_ID" -- bash -c 'cd /opt/transcribee && docker compose ps --services --status running 2>/dev/null | sort | tr "\n" " "' 2>/dev/null || true)"
   for s in backend worker db redis; do
     if ! grep -qw "$s" <<<"$svcs"; then
@@ -561,12 +732,42 @@ verify_stack() {
 load_ct_info() {
   local p=""
   p="$(pct exec "$CT_ID" -- sed -n 's/^HOST_PORT=//p' /opt/transcribee/.env 2>/dev/null \
-    | tr -d '[:space:]' | head -n1 || true)"
+    | tr -d '[:space:]' || true)"
   if [[ "$p" =~ ^[0-9]+$ ]]; then
     UI_PORT="$p"
   fi
-  SUMMARY_ADMIN_USER="$(pct exec "$CT_ID" -- sed -n 's/^username=//p' /opt/transcribee/admin-credentials.txt 2>/dev/null | head -n1 || true)"
-  SUMMARY_ADMIN_PASS="$(pct exec "$CT_ID" -- sed -n 's/^password=//p' /opt/transcribee/admin-credentials.txt 2>/dev/null | head -n1 || true)"
+  SUMMARY_ADMIN_USER="$(pct exec "$CT_ID" -- sed -n 's/^username=//p' /opt/transcribee/admin-credentials.txt 2>/dev/null \
+    | awk 'NR == 1 { print }' || true)"
+}
+
+load_ct_resources() {
+  local cfg="" line="" val="" spec=""
+  cfg="$(pct config "$CT_ID" 2>/dev/null || true)"
+  CT_STORAGE_ACTUAL=""
+  while IFS= read -r line; do
+    case "$line" in
+      cores:*)
+        val="${line#cores: }"; val="${val//[[:space:]]/}"
+        if [[ "$val" =~ ^[0-9]+$ ]]; then CT_CORES="$val"; fi
+        ;;
+      memory:*)
+        val="${line#memory: }"; val="${val//[[:space:]]/}"
+        if [[ "$val" =~ ^[0-9]+$ ]]; then CT_MEMORY="$val"; fi
+        ;;
+      swap:*)
+        val="${line#swap: }"; val="${val//[[:space:]]/}"
+        if [[ "$val" =~ ^[0-9]+$ ]]; then CT_SWAP="$val"; fi
+        ;;
+      rootfs:*)
+        spec="${line#rootfs: }"
+        CT_STORAGE_ACTUAL="${spec%%:*}"
+        if [[ "$spec" =~ size=([0-9]+)G ]]; then
+          CT_ROOTFS="${BASH_REMATCH[1]}"
+        fi
+        ;;
+    esac
+  done <<<"$cfg"
+  return 0
 }
 
 ensure_existing_ct() {
@@ -580,40 +781,50 @@ ensure_existing_ct() {
     pct start "$CT_ID"
   fi
   wait_for_ct
+  load_ct_resources
 }
 
 print_summary() {
-  local mode=$1 storage_info=""
-  storage_info="$(pct config "$CT_ID" 2>/dev/null | awk -F': ' '/^rootfs/ { split($2, a, ":"); print a[1]; exit }' || true)"
+  local mode=$1 storage_info="" one_liner=""
+  load_ct_resources
+  storage_info="$CT_STORAGE_ACTUAL"
+  one_liner="bash -c \"\$(wget --no-cache --no-cookies -qLO - ${RAW_URL})\""
   printf '\n'
   case "$mode" in
     update) msg_ok "${APP_DISPLAY} wurde aktualisiert." ;;
     reboot) msg_ok "Reboot-Test erfolgreich – ${APP_DISPLAY} läuft wieder." ;;
     *)      msg_ok "${APP_DISPLAY} wurde erfolgreich installiert." ;;
   esac
-  printf '  URL       : %shttp://%s:%s%s\n' "$C_GREEN" "$CT_IP_ADDR" "$UI_PORT" "$C_RESET"
-  printf '  Hostname  : %s\n' "$CT_HOSTNAME"
-  printf '  CTID      : %s\n' "$CT_ID"
-  printf '  Ressourcen: %s vCPU, %s MB RAM, %s MB Swap, %s GB Disk' "$CT_CORES" "$CT_MEMORY" "$CT_SWAP" "$CT_ROOTFS"
+  printf '  URL        : %shttp://%s:%s%s\n' "$C_GREEN" "$CT_IP_ADDR" "$UI_PORT" "$C_RESET"
+  printf '  Hostname   : %s\n' "$CT_HOSTNAME"
+  printf '  CTID       : %s\n' "$CT_ID"
+  printf '  Ressourcen : %s vCPU, %s MB RAM, %s MB Swap, %s GB Disk' "$CT_CORES" "$CT_MEMORY" "$CT_SWAP" "$CT_ROOTFS"
   if [[ -n "$storage_info" ]]; then printf ' (%s)' "$storage_info"; fi
   printf '\n'
   if [[ -n "$SUMMARY_ADMIN_USER" ]]; then
-    printf '  Admin     : %s' "$SUMMARY_ADMIN_USER"
-    if [[ -n "$SUMMARY_ADMIN_PASS" ]]; then
-      printf ' / %s' "$SUMMARY_ADMIN_PASS"
+    if [[ "$mode" == "install" && -n "$SUMMARY_ADMIN_PASS" ]]; then
+      printf '  Admin      : %s (Passwort einmalig unten; in der UI änderbar unter Benutzermenü → Change Password)\n' "$SUMMARY_ADMIN_USER"
+    else
+      printf '  Admin      : %s (Passwort unverändert; Datei /opt/transcribee/admin-credentials.txt im CT, 0600)\n' "$SUMMARY_ADMIN_USER"
     fi
-    printf '  (Login unter /login – Passwort danach ändern)\n'
   fi
-  if [[ -n "$CT_PASSWORD" && -f "${SECRET_STORE}/${APP_SLUG}-root-password" ]]; then
-    printf '  Root-PW   : %s (Datei %s/%s-root-password, 0600)\n' "$CT_PASSWORD" "$SECRET_STORE" "$APP_SLUG"
+  printf '  Update     : %s -- --id %s --update\n' "$one_liner" "$CT_ID"
+  printf '  Reboot-Test: %s -- --id %s --reboot-test\n' "$one_liner" "$CT_ID"
+  printf '  Status     : %s -- --id %s --status\n' "$one_liner" "$CT_ID"
+  printf '  Deinstall  : %s -- --id %s --uninstall\n' "$one_liner" "$CT_ID"
+  printf '  Log        : %s (ohne Passwörter)\n' "$LOG_FILE"
+  printf '  Hinweise   : Whisper-Modelle lädt der Worker beim ersten Auftrag in das Volume\n'
+  printf '               transcribee_models (tiny/base/small/large; large braucht 6–8 GB RAM).\n'
+  printf '               PWA/Offline nur über HTTPS oder localhost (Service Worker); im LAN-HTTP\n'
+  printf '               sind Manifest, Icons und Home-Screen-Installation verfügbar.\n'
+  printf '               Upstream: %s (AGPL-3.0)\n' "$UPSTREAM_URL"
+  # Geheimnisse nur auf dem ungefilterten Terminal (fd 3), nie in der Logdatei:
+  if [[ "$mode" == "install" && -n "$SUMMARY_ADMIN_PASS" ]]; then
+    printf '  Admin-PW   : %s  (einmalig anzeigen – jetzt sicher speichern)\n' "$SUMMARY_ADMIN_PASS" >&3
   fi
-  printf '  Update    : Installer mit --id %s --update erneut ausführen\n' "$CT_ID"
-  printf '  Reboot-Test: Installer mit --id %s --reboot-test erneut ausführen\n' "$CT_ID"
-  printf '  Deinstall : Installer mit --id %s --uninstall erneut ausführen\n' "$CT_ID"
-  printf '  Log       : %s\n' "$LOG_FILE"
-  printf '  Hinweise  : Whisper-Modelle lädt der Worker beim ersten Auftrag in das Volume\n'
-  printf '              transcribee_models (tiny/base/small/large; large braucht 6–8 GB RAM).\n'
-  printf '              Upstream: %s (AGPL-3.0)\n' "$UPSTREAM_URL"
+  if [[ "$mode" == "install" && -n "$CT_PASSWORD" ]]; then
+    printf '  Root-PW    : %s  (Datei %s/%s-root-password, 0600)\n' "$CT_PASSWORD" "$SECRET_STORE" "$APP_SLUG" >&3
+  fi
 }
 
 print_plan() {
@@ -623,7 +834,7 @@ print_plan() {
   printf '  Storage   : %s\n' "${CT_STORAGE:-auto (Thin-Pool mit Reserve, sonst dir)}"
   printf '  Netzwerk  : %s, Bridge %s\n' "${CT_IP:+statisch ${CT_IP}}${CT_IP:-DHCP}" "$CT_BRIDGE"
   printf '  Web-Port  : %s\n' "$UI_PORT"
-  printf '  Admin     : %s%s\n' "$ADMIN_USER" "${ADMIN_PASSWORD:+ (Passwort vorgegeben)}"
+  printf '  Admin     : %s\n' "$ADMIN_USER"
   printf '  Stack     : Backend + Worker + PostgreSQL 18 + Redis 8 (Docker Compose)\n'
 }
 
@@ -634,6 +845,9 @@ action_install() {
   fi
   if id_in_use "$CT_ID"; then
     die "ID ${CT_ID} ist bereits belegt (CT oder VM)."
+  fi
+  if [[ "$DRY_RUN" != "1" ]]; then
+    collect_secrets
   fi
   generate_secrets
   print_plan
@@ -646,6 +860,7 @@ action_install() {
   select_template
   create_ct
   wait_for_ct
+  set_root_password
 
   if [[ -n "$CT_SSHKEY" ]]; then
     [[ -f "$CT_SSHKEY" ]] || die "SSH-Key nicht gefunden: ${CT_SSHKEY}"
@@ -661,7 +876,11 @@ action_install() {
   verify_stack
 
   SUMMARY_ADMIN_USER="$ADMIN_USER"
-  SUMMARY_ADMIN_PASS="$ADMIN_PASSWORD"
+  if [[ "${INNER_ADMIN_CREATED:-1}" == "1" ]]; then
+    SUMMARY_ADMIN_PASS="$ADMIN_PASSWORD"
+  else
+    SUMMARY_ADMIN_PASS=""
+  fi
   print_summary install
 }
 
@@ -683,7 +902,7 @@ action_status() {
   load_ct_info
   msg_info "Status von ${APP_DISPLAY} (CT ${CT_ID}) – IP ${CT_IP_ADDR}, Port ${UI_PORT}"
   pct status "$CT_ID" 2>&1 || true
-  pct config "$CT_ID" 2>/dev/null | grep -E '^(hostname|onboot|unprivileged|rootfs|net0|features):' || true
+  pct config "$CT_ID" 2>/dev/null | grep -E '^(hostname|onboot|unprivileged|cores|memory|swap|rootfs|net0|features):' || true
   if pct exec "$CT_ID" -- systemctl is-active --quiet "$SERVICE_NAME" 2>/dev/null; then
     msg_ok "systemd-Service ${SERVICE_NAME} ist aktiv"
   else
@@ -760,9 +979,15 @@ main() {
     reboot)    action_reboot_test ;;
     update)    action_update ;;
     install)
-      if [[ -n "$CT_ID" ]] && id_in_use "$CT_ID"; then
+      if [[ -n "$CT_ID" ]] && pct status "$CT_ID" &>/dev/null; then
+        if [[ "$DRY_RUN" == "1" ]]; then
+          msg_ok "Dry-Run – Container ${CT_ID} existiert bereits; --update würde aktualisieren. Nichts verändert."
+          exit 0
+        fi
         msg_warn "Container ${CT_ID} existiert bereits – starte Update (Daten bleiben erhalten)."
         action_update
+      elif [[ -n "$CT_ID" ]] && command -v qm >/dev/null 2>&1 && qm status "$CT_ID" &>/dev/null; then
+        die "ID ${CT_ID} ist bereits belegt (VM) – bitte eine andere ID mit --id wählen."
       else
         action_install
       fi
