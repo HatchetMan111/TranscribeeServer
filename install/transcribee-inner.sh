@@ -52,6 +52,11 @@ UI_FIX_CSS='<style id="lv-mobile-fix">
 html,body{overflow-x:clip;overscroll-behavior-x:none}
 @media (max-width:480px){.w-96{width:24rem!important;max-width:calc(100vw - 16px)!important}}
 input[type="file"].absolute{left:0!important;right:0!important;width:100%!important}
+:where(button,a,input,select,textarea,[role="button"]):focus-visible{outline:2px solid #2563eb;outline-offset:2px}
+@media (max-width:768px){
+button,[role="button"]{min-width:40px;min-height:40px}
+input:not([type="hidden"]):not([type="checkbox"]):not([type="radio"]):not([type="file"]),select,textarea{min-height:40px}
+}
 #lv-offline{position:fixed;top:0;left:0;right:0;z-index:9999;background:#7c2d12;color:#fff;padding:10px 16px;padding-top:calc(10px + env(safe-area-inset-top));font:600 14px/1.4 system-ui,-apple-system,sans-serif;text-align:center;box-shadow:0 2px 10px rgba(0,0,0,.35)}
 #lv-offline[hidden]{display:none}
 @media (prefers-color-scheme:dark){#lv-offline{background:#9a3412}}

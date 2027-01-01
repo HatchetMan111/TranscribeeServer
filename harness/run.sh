@@ -813,6 +813,21 @@ assert_exit 1 "$LAST_RC"
 assert_out "Kein Storage hat genug freien Platz"
 assert_no_calls "pct create"
 
+t "Expliziter Storage: ohne Reserve abgelehnt, mit --force-storage erlaubt"
+reset_state
+cat > "$HS/pvesm_custom" <<'EOF'
+Name             Type     Status     Total (KiB)      Used (KiB) Available (KiB)        %
+local             dir     active        71126168        70000000         1126168    98.42%
+EOF
+run_case timeout 60 "$MK/mock-runner.sh" --id 164 --storage local
+assert_exit 1 "$LAST_RC"
+assert_out "hat nur"
+assert_no_calls "pct create"
+run_case timeout 120 "$MK/mock-runner.sh" --id 164 --storage local --force-storage
+assert_exit 0 "$LAST_RC"
+assert_out "--force-storage gesetzt, auf eigenes Risiko"
+assert_calls 1 "pct create 164"
+
 t "Default-Storage auf ProxSmartHome-Daten: local (dir) gewählt"
 reset_state
 run_case timeout 60 "$MK/mock-runner.sh" --id 162 --yes

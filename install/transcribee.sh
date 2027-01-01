@@ -61,6 +61,7 @@ ADMIN_USER="${ADMIN_USER:-admin}"
 ADMIN_PASSWORD="${ADMIN_PASSWORD:-}"
 ASSUME_YES="${ASSUME_YES:-0}"
 NON_INTERACTIVE="${NON_INTERACTIVE:-0}"
+FORCE_STORAGE="${FORCE_STORAGE:-0}"
 DEBUG="${DEBUG:-0}"
 
 # ── Zustand ─────────────────────────────────────────────────────────────────
@@ -164,6 +165,8 @@ Optionen:
   --swap MB            Swap in MB (Default: ${CT_SWAP})
   --disk GB            Disk in GB (Default: ${CT_ROOTFS}, min. 5)
   --storage NAME       Storage (Default: auto – Thin-Pool mit Reserve, sonst dir)
+  --force-storage      Expliziten --storage trotz fehlender Reserve/Marge erlauben
+                       (nur mit Backup; kann den Host volllaufen lassen)
   --template-store N   Template-Storage (Default: ${TEMPLATE_STORE})
   --bridge NAME        Netzwerk-Bridge (Default: ${CT_BRIDGE})
   --ip CIDR            Statische IP, z. B. 10.120.1.150/24 (Default: DHCP)
@@ -224,6 +227,7 @@ parse_args() {
       --dry-run)         DRY_RUN="1"; i=$((i + 1)); continue ;;
       --yes|-y)          ASSUME_YES="1"; i=$((i + 1)); continue ;;
       --non-interactive) NON_INTERACTIVE="1"; i=$((i + 1)); continue ;;
+      --force-storage)   FORCE_STORAGE="1"; i=$((i + 1)); continue ;;
       --debug|-x)        DEBUG="1"; i=$((i + 1)); continue ;;
       -h|--help)         usage; exit 0 ;;
       --id|--ctid|--hostname|--port|--cores|--memory|--swap|--disk|--storage|--template-store|--bridge|--ip|--gateway|--password|--sshkey|--ssh-key|--admin-user|--admin-password)
@@ -334,13 +338,51 @@ write_secret_file() {
 }
 
 # ── Storage: Thin-Pools zuerst, aber nur mit Reserve ───────────────────────
+storage_row() {
+  pvesm status --content rootdir 2>/dev/null | LC_ALL=C awk -v s="$1" '
+    NR == 1 { kib = ($0 ~ /KiB/) ? 1 : 0; next }
+    $1 == s {
+      found = 1
+      if ($3 != "active") { print "inactive"; exit }
+      div = kib ? 1048576 : 1073741824
+      printf "%s %.1f %.1f\n", $2, $4 / div, $(NF - 1) / div
+      exit
+    }
+    END { if (!found) print "" }'
+}
+
 select_storage() {
   if [[ -n "$CT_STORAGE" ]]; then
-    if ! pvesm status --content rootdir 2>/dev/null \
-        | awk -v s="$CT_STORAGE" 'NR > 1 && $1 == s { found=1 } END { exit !found }'; then
-      die "Storage '${CT_STORAGE}' existiert nicht oder unterstützt kein rootdir."
+    local info="" type="" total_gb="" avail_gb="" reserve_gb="" fits=""
+    info="$(storage_row "$CT_STORAGE")"
+    if [[ -z "$info" || "$info" == "inactive" ]]; then
+      die "Storage '${CT_STORAGE}' existiert nicht, ist inaktiv oder unterstützt kein rootdir."
     fi
-    msg_warn "Storage '${CT_STORAGE}' explizit vorgegeben – Platz/Reserve selbst geprüft?"
+    read -r type total_gb avail_gb <<<"$info"
+    case "$type" in
+      lvmthin|zfspool|btrfs)
+        reserve_gb="$(LC_ALL=C awk -v t="$total_gb" 'BEGIN { r = t * 0.25; if (r < 5) r = 5; printf "%.1f", r }')"
+        fits="$(LC_ALL=C awk -v a="$avail_gb" -v d="$CT_ROOTFS" -v r="$reserve_gb" \
+          'BEGIN { print (a - d >= r) ? "1" : "0" }')"
+        ;;
+      dir|lvm)
+        reserve_gb="1.0"
+        fits="$(LC_ALL=C awk -v a="$avail_gb" -v d="$CT_ROOTFS" \
+          'BEGIN { print (a - d >= 1) ? "1" : "0" }')"
+        ;;
+      *)
+        die "Storage-Typ '${type}' von '${CT_STORAGE}' wird nicht unterstützt."
+        ;;
+    esac
+    if [[ "$fits" != "1" ]]; then
+      if [[ "$FORCE_STORAGE" == "1" ]]; then
+        msg_warn "Storage '${CT_STORAGE}' hat nur ${avail_gb} GB frei (${CT_ROOTFS} GB + ${reserve_gb} GB Reserve nötig) – --force-storage gesetzt, auf eigenes Risiko!"
+      else
+        die "Storage '${CT_STORAGE}' hat nur ${avail_gb} GB frei; benötigt werden ${CT_ROOTFS} GB + ${reserve_gb} GB Reserve/Marge. Aufräumen, kleineres --disk wählen oder bewusst --force-storage setzen."
+      fi
+    else
+      msg_info "Storage '${CT_STORAGE}' explizit gewählt (${avail_gb} GB frei, Reserve ${reserve_gb} GB eingehalten)"
+    fi
     return 0
   fi
 
