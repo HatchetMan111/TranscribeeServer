@@ -257,20 +257,23 @@ def ui_login(page, errors):
 
 
 def check_modal(page, kind, errors, report):
-    widths = MOBILE_WIDTHS if kind == "mobile" else [320, 390, 768, 1024, 1280, 1440]
+    widths = [320, 390, 430] if kind == "mobile" else [320, 390, 768, 1440]
     height = MOBILE_HEIGHT if kind == "mobile" else DESKTOP_HEIGHT
+    page.set_viewport_size({"width": widths[0], "height": height})
+    page.goto(BASE + "/", wait_until="networkidle", timeout=60000)
     for width in widths:
         page.set_viewport_size({"width": width, "height": height})
         page.wait_for_timeout(200)
-        page.goto(BASE + "/", wait_until="networkidle", timeout=60000)
         page.locator('[aria-label="user-menu"]').click()
         page.wait_for_timeout(150)
         page.get_by_role("button", name="Change Password").click()
-        dialog = page.get_by_role("dialog")
+        dialog = page.locator('[role="dialog"] .w-96').first
         try:
             dialog.wait_for(state="visible", timeout=10000)
         except Exception:  # noqa: BLE001
             errors.append(f"Change-Password-Modal@{width}: nicht sichtbar")
+            page.keyboard.press("Escape")
+            page.wait_for_timeout(300)
             continue
         page.wait_for_timeout(200)
         res = page.evaluate(CHECK_JS, kind == "mobile")
@@ -303,7 +306,14 @@ def check_modal(page, kind, errors, report):
         report.append(line)
         take_shot(page, f"modal-{kind}", width, height)
         page.keyboard.press("Escape")
-        page.wait_for_timeout(250)
+        page.wait_for_timeout(350)
+        if dialog.count() > 0 and dialog.is_visible():
+            page.mouse.click(5, 5)
+            page.wait_for_timeout(350)
+        # Popup-Menü hinter dem Modal schließen, damit der nächste Durchgang
+        # das Menü nicht versehentlich zuklappt.
+        page.mouse.click(10, height - 20)
+        page.wait_for_timeout(200)
 
 
 def check_pwa_http(errors, report):

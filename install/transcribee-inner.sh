@@ -54,8 +54,9 @@ html,body{overflow-x:clip;overscroll-behavior-x:none}
 @media (max-width:480px){.w-96{width:24rem!important;max-width:calc(100vw - 16px)!important}}
 input[type="file"].absolute{left:0!important;right:0!important;width:100%!important}
 :where(button,a,input,select,textarea,[role="button"]):focus-visible{outline:2px solid #2563eb;outline-offset:2px}
+select{font-size:16px!important}
 @media (max-width:768px){
-button,[role="button"]{min-width:40px;min-height:40px}
+button,[role="button"]{min-width:40px!important;min-height:40px!important}
 input:not([type="hidden"]):not([type="checkbox"]):not([type="radio"]):not([type="file"]),select,textarea{min-height:40px}
 }
 #lv-offline{position:fixed;top:0;left:0;right:0;z-index:9999;background:#7c2d12;color:#fff;padding:10px 16px;padding-top:calc(10px + env(safe-area-inset-top));font:600 14px/1.4 system-ui,-apple-system,sans-serif;text-align:center;box-shadow:0 2px 10px rgba(0,0,0,.35)}
@@ -80,6 +81,12 @@ PWA_BODY_TAGS='<div id="lv-offline" role="status" aria-live="polite" hidden>Offl
   window.addEventListener("offline", update);
   window.addEventListener("online", update);
   update();
+  // Upstream belegt Tab global mit Play/Pause und blockiert die
+  // Tastaturnavigation. Im Capture-Modus abfangen, damit Tab wieder Fokus
+  // verschiebt (Play/Pause bleibt über Player-Buttons/Enter/Leertaste).
+  window.addEventListener("keydown", function (event) {
+    if (event.key === "Tab") { event.stopPropagation(); }
+  }, true);
   if ("serviceWorker" in navigator) {
     window.addEventListener("load", function () {
       navigator.serviceWorker.register("/sw.js").catch(function () {});
@@ -174,8 +181,14 @@ apt_install_retry() {
 
 install_docker() {
   STAGE="Docker installieren"
-  apt_install_retry update -qq
-  apt_install_retry install -y -qq ca-certificates curl gnupg jq
+  if ! command -v curl >/dev/null 2>&1 \
+      || ! command -v jq >/dev/null 2>&1 \
+      || ! command -v gpg >/dev/null 2>&1; then
+    apt_install_retry update -qq
+    apt_install_retry install -y -qq ca-certificates curl gnupg jq
+  else
+    msg_info "Basis-Werkzeuge (curl, gpg, jq) bereits vorhanden"
+  fi
 
   if command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; then
     msg_info "Docker + Compose-Plugin sind bereits installiert"
