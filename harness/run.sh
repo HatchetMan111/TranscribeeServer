@@ -138,7 +138,7 @@ reset_state() {
         "$HS"/create_fail "$HS"/http_fail "$HS"/http_code "$HS"/reboot_broken \
         "$HS"/docker_gpg_fail "$HS"/pveam_download_fail "$HS"/pvesm_custom \
         "$HS"/chpasswd_ok "$HS"/login_fail "$HS"/login_user "$HS"/onboot_ignored \
-        "$HS"/apt_fail_once "$HS"/vm_list
+        "$HS"/apt_fail_once "$HS"/vm_list "$HS"/systemctl_fail_once
   echo "$CT_IP" > "$HS/ct_ip"
   echo "$NEXT_ID" > "$HS/nextid"
   rm -rf "${MKROOT:?}"/*
@@ -497,7 +497,13 @@ case "$cmd" in
     exit 0 ;;
   start)
     unit="${1:-}"
-    if [[ "$unit" == "transcribee" ]]; then touch "$HS/transcribee_active" "$HS/installed"; fi
+    if [[ "$unit" == "transcribee" ]]; then
+      if [[ -f "$HS/systemctl_fail_once" ]]; then
+        rm -f "$HS/systemctl_fail_once"
+        exit 1
+      fi
+      touch "$HS/transcribee_active" "$HS/installed"
+    fi
     exit 0 ;;
   stop)
     rm -f "$HS/transcribee_active"; exit 0 ;;
@@ -1182,6 +1188,47 @@ run_case timeout 60 "$MK/mock-runner.sh" --id 195 --status
 assert_exit 0 "$LAST_RC"
 assert_out "cores: 2"
 assert_out "memory: 2048"
+
+t "systemctl-Start schlägt einmal fehl → Retry"
+reset_state
+touch "$HS/systemctl_fail_once"
+run_case timeout 120 "$MK/mock-runner.sh" --id 197
+assert_exit 0 "$LAST_RC"
+assert_out "Stack-Start fehlgeschlagen – neuer Versuch in 15 s (1/3)"
+assert_out "Container gestartet"
+assert_out "Transcribee wurde erfolgreich installiert"
+
+t "Teilinstallation fortsetzen: fehlende Admin-Credentials werden nachgeholt"
+reset_state
+run_case timeout 120 "$MK/mock-runner.sh" --id 196
+assert_exit 0 "$LAST_RC"
+rm -f "$MKROOT/opt/transcribee/admin-credentials.txt" "$MKROOT/root/transcribee-admin-credentials.txt"
+: > "$HS/docker_calls.log"
+run_case timeout 120 "$MK/mock-runner.sh" --id 196 --update
+assert_exit 0 "$LAST_RC"
+assert_out "Teilinstallation fortgesetzt"
+assert_out "Admin-Benutzer 'admin' angelegt"
+assert_out "Login mit Admin-Benutzer 'admin' verifiziert"
+assert_docker 1 "transcribee-admin"
+assert_file "$MKROOT/opt/transcribee/admin-credentials.txt"
+assert_file "$MKROOT/root/transcribee-admin-credentials.txt"
+RESUME_PW="$(sed -n 's/^password=//p' "$MKROOT/root/transcribee-admin-credentials.txt" 2>/dev/null || true)"
+if [[ -n "$RESUME_PW" ]]; then pass "Resume-Admin-Passwort gespeichert"; else fail "Resume-Admin-Passwort fehlt"; fi
+assert_no_out "$RESUME_PW"
+assert_log_no "$RESUME_PW"
+
+t "Fremder CT wird weder aktualisiert noch gestartet"
+reset_state
+echo "running" > "$HS/ct_198.status"
+echo "fremd" > "$HS/ct_198.hostname"
+run_case timeout 60 "$MK/mock-runner.sh" --id 198 --update
+assert_exit 1 "$LAST_RC"
+assert_out "gehört nicht zu Transcribee"
+assert_no_calls "pct push 198"
+run_case timeout 60 "$MK/mock-runner.sh" --id 198
+assert_exit 1 "$LAST_RC"
+assert_out "durch einen anderen Container belegt"
+assert_no_calls "pct push 198"
 
 # ══════════════════════════════ Fazit ══════════════════════════════════════
 echo

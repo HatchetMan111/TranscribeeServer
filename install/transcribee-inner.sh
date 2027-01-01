@@ -41,6 +41,7 @@ COMPOSE_SRC="${COMPOSE_SRC:-${BASE_DIR}/docker-compose.yml}"
 SERVICE_SRC="${SERVICE_SRC:-${BASE_DIR}/transcribee.service}"
 PASS_FILE="${PASS_FILE:-${BASE_DIR}/admin_pass}"
 PWA_SRC_DIR="${BASE_DIR}/pwa"
+ADMIN_CREATED="0"
 
 # UI-Patch (wird in die index.html des Backend-Images injiziert und per
 # Bind-Mount über /app/backend/public/index.html gelegt):
@@ -110,7 +111,7 @@ on_error() {
     systemctl status "$SERVICE_NAME" --no-pager -l 2>&1 || true
     if [[ -f "${OPT_DIR}/docker-compose.yml" ]]; then
       (cd "$OPT_DIR" && docker compose ps 2>&1) || true
-      (cd "$OPT_DIR" && docker compose logs --tail=60 backend worker db redis 2>&1) || true
+      (cd "$OPT_DIR" && docker compose logs --tail=40 backend worker db 2>&1) || true
     fi
   } >&2
   exit "$ec"
@@ -133,6 +134,9 @@ validate_inputs() {
   done
   if [[ "$MODE" == "install" ]]; then
     [[ -f "$PASS_FILE" ]] || die "Admin-Passwortdatei fehlt: $PASS_FILE"
+    [[ -s "$PASS_FILE" ]] || die "Admin-Passwort ist leer."
+    [[ -n "$ADMIN_USER" ]] || die "ADMIN_USER ist leer"
+  elif [[ -f "$PASS_FILE" ]]; then
     [[ -s "$PASS_FILE" ]] || die "Admin-Passwort ist leer."
     [[ -n "$ADMIN_USER" ]] || die "ADMIN_USER ist leer"
   fi
@@ -326,12 +330,26 @@ start_stack() {
   STAGE="Stack starten"
   systemctl daemon-reload
   systemctl enable "$SERVICE_NAME" >/dev/null 2>&1
-  if systemctl is-active --quiet "$SERVICE_NAME"; then
-    (cd "$OPT_DIR" && docker compose up -d --remove-orphans)
-  else
-    systemctl start "$SERVICE_NAME"
-  fi
-  msg_ok "Container gestartet"
+  local attempt=1
+  while (( attempt <= 3 )); do
+    if systemctl is-active --quiet "$SERVICE_NAME"; then
+      if (cd "$OPT_DIR" && docker compose up -d --remove-orphans); then
+        msg_ok "Container gestartet"
+        return 0
+      fi
+    else
+      if systemctl start "$SERVICE_NAME"; then
+        msg_ok "Container gestartet"
+        return 0
+      fi
+    fi
+    if (( attempt < 3 )); then
+      msg_warn "Stack-Start fehlgeschlagen – neuer Versuch in 15 s (${attempt}/3)"
+      sleep 15
+    fi
+    attempt=$((attempt + 1))
+  done
+  die "Stack konnte nach 3 Versuchen nicht gestartet werden (systemctl/docker compose)."
 }
 
 wait_backend() {
@@ -354,7 +372,7 @@ wait_backend() {
 
 create_admin() {
   STAGE="Admin-Benutzer anlegen"
-  if [[ "$MODE" != "install" ]]; then
+  if [[ ! -f "$PASS_FILE" ]]; then
     return 0
   fi
   local password out="" rc=0 had_x=0
@@ -392,9 +410,11 @@ create_admin() {
     } > "$CRED_FILE"
     chmod 600 "$CRED_FILE"
     umask "$old_umask"
+    ADMIN_CREATED="1"
     msg_ok "Admin-Benutzer '${ADMIN_USER}' angelegt (Zugangsdaten in ${CRED_FILE}, 0600)"
   elif grep -qi "already exists" <<<"$out"; then
     msg_warn "Admin-Benutzer '${ADMIN_USER}' existiert bereits – Passwort bleibt unverändert."
+    msg_warn "Login-Prüfung übersprungen, da kein neuer Benutzer angelegt wurde."
   else
     printf '%s\n' "$out" >&2
     die "Admin-Benutzer konnte nicht angelegt werden."
@@ -403,11 +423,11 @@ create_admin() {
 
 verify_login() {
   STAGE="Login verifizieren"
-  if [[ "$MODE" != "install" ]]; then
+  if [[ "${ADMIN_CREATED:-0}" != "1" ]]; then
     return 0
   fi
   if [[ ! -f "$CRED_FILE" ]]; then
-    msg_warn "Kein neuer Admin-Benutzer angelegt – Login-Prüfung übersprungen."
+    msg_warn "Keine neuen Admin-Zugangsdaten vorhanden – Login-Prüfung übersprungen."
     return 0
   fi
 

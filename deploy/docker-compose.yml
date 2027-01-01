@@ -37,9 +37,9 @@ services:
     healthcheck:
       test: ["CMD-SHELL", "curl -fsS http://localhost:8000/api/v1/config/ >/dev/null || exit 1"]
       interval: 5s
-      timeout: 5s
-      retries: 24
-      start_period: 10s
+      timeout: 10s
+      retries: 60
+      start_period: 30s
     restart: unless-stopped
 
   worker:
@@ -65,7 +65,8 @@ services:
       test: ["CMD-SHELL", "pg_isready -d transcribee -U transcribee"]
       interval: 1s
       timeout: 5s
-      retries: 30
+      retries: 60
+      start_period: 5s
     volumes:
       - postgres_data:/var/lib/postgresql
     restart: unless-stopped

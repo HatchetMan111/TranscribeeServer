@@ -75,6 +75,7 @@ SUMMARY_ADMIN_PASS=""
 CT_STORAGE_ACTUAL=""
 HOST_ARCH=""
 INNER_ADMIN_CREATED=""
+NEED_ADMIN="0"
 SECRET_STORE="/root"
 
 # Repo-Datei|Ziel im temporären Installationsordner des CTs
@@ -125,7 +126,7 @@ print_diagnostics() {
     pct status "$CT_ID" 2>&1 || true
     pct config "$CT_ID" 2>&1 | grep -E '^(hostname|onboot|unprivileged|rootfs|net0|features):' || true
     pct exec "$CT_ID" -- systemctl status "$SERVICE_NAME" --no-pager -l 2>&1 || true
-    pct exec "$CT_ID" -- bash -c 'journalctl -u transcribee -n 60 --no-pager 2>&1 || true; cd /opt/transcribee 2>/dev/null && docker compose ps 2>&1 && docker compose logs --tail=60 backend worker db redis 2>&1' || true
+    pct exec "$CT_ID" -- bash -c 'journalctl -u transcribee -n 30 --no-pager 2>&1 || true; cd /opt/transcribee 2>/dev/null && docker compose ps 2>&1 && docker compose logs --tail=40 backend worker db 2>&1' || true
   } >&2
 }
 
@@ -537,6 +538,18 @@ generate_secrets() {
   return 0
 }
 
+generate_admin_password() {
+  if [[ -n "$ADMIN_PASSWORD" ]]; then
+    return 0
+  fi
+  local had_x=0
+  if [[ "$-" == *x* ]]; then had_x=1; fi
+  set +x
+  ADMIN_PASSWORD="$(openssl rand -hex 12)"
+  if [[ "$had_x" == "1" ]]; then set -x; fi
+  return 0
+}
+
 create_ct() {
   STAGE="Container erstellen"
   local net="name=eth0,bridge=${CT_BRIDGE}"
@@ -665,7 +678,7 @@ push_assets() {
     dest="${entry#*|}"
     pct push "$CT_ID" "${ASSET_DIR}/${dest}" "/tmp/transcribee-install/${dest}"
   done
-  if [[ "$mode" == "install" ]]; then
+  if [[ "$mode" == "install" || "${NEED_ADMIN:-0}" == "1" ]]; then
     (
       umask 077
       printf '%s' "$ADMIN_PASSWORD" > "${ASSET_DIR}/admin_pass"
@@ -691,17 +704,22 @@ run_inner() {
   pct exec "$CT_ID" -- env "${envs[@]}" bash /tmp/transcribee-install/transcribee-inner.sh < /dev/null
   msg_ok "Container-Installer abgeschlossen (${mode})"
 
-  if [[ "$mode" == "install" && -n "$SECRET_STORE" ]]; then
+  if [[ "$mode" == "install" || "${NEED_ADMIN:-0}" == "1" ]] && [[ -n "$SECRET_STORE" ]]; then
     if pct exec "$CT_ID" -- bash -c 'test -s /opt/transcribee/admin-credentials.txt' 2>/dev/null; then
       write_secret_file "${SECRET_STORE}/${APP_SLUG}-admin-credentials.txt" \
         "url=http://${CT_IP_ADDR}:${UI_PORT}
 username=${ADMIN_USER}
 password=${ADMIN_PASSWORD}"
       INNER_ADMIN_CREATED="1"
-    else
+    elif [[ "$mode" == "install" ]]; then
       msg_warn "Admin-Benutzer existierte bereits – das übergebene Passwort wurde nicht gesetzt."
       INNER_ADMIN_CREATED="0"
+    else
+      msg_warn "Admin-Benutzer existierte bereits oder konnte nicht angelegt werden – kein neues Passwort gespeichert."
+      INNER_ADMIN_CREATED="0"
     fi
+  else
+    INNER_ADMIN_CREATED="0"
   fi
 }
 
@@ -812,12 +830,26 @@ load_ct_resources() {
   return 0
 }
 
+ct_belongs_to_app() {
+  local id=$1 hn=""
+  if ct_is_running "$id" && pct exec "$id" -- bash -c 'test -f /opt/transcribee/docker-compose.yml' 2>/dev/null; then
+    return 0
+  fi
+  hn="$(pct config "$id" 2>/dev/null | awk -F': ' '/^hostname:/ { gsub(/[[:space:]]/, "", $2); print $2; exit }' || true)"
+  [[ "$hn" == "$CT_HOSTNAME" ]]
+}
+
 ensure_existing_ct() {
   if [[ -z "$CT_ID" ]]; then
     CT_ID="$(find_ctid_by_hostname)"
   fi
   [[ -n "$CT_ID" ]] || die "Kein Container mit Hostname '${CT_HOSTNAME}' gefunden – bitte --id angeben."
   pct status "$CT_ID" >/dev/null 2>&1 || die "Container ${CT_ID} existiert nicht."
+  if ! ct_belongs_to_app "$CT_ID"; then
+    local other_hn=""
+    other_hn="$(pct config "$CT_ID" 2>/dev/null | awk -F': ' '/^hostname:/ { gsub(/[[:space:]]/, "", $2); print $2; exit }' || true)"
+    die "Container ${CT_ID} (${other_hn:-unbekannt}) gehört nicht zu ${APP_DISPLAY} – Abbruch, nichts verändert."
+  fi
   if ! ct_is_running "$CT_ID"; then
     msg_info "Starte Container ${CT_ID} ..."
     pct start "$CT_ID"
@@ -834,6 +866,7 @@ print_summary() {
   printf '\n'
   case "$mode" in
     update) msg_ok "${APP_DISPLAY} wurde aktualisiert." ;;
+    resume) msg_ok "Teilinstallation fortgesetzt – ${APP_DISPLAY} ist jetzt vollständig eingerichtet." ;;
     reboot) msg_ok "Reboot-Test erfolgreich – ${APP_DISPLAY} läuft wieder." ;;
     *)      msg_ok "${APP_DISPLAY} wurde erfolgreich installiert." ;;
   esac
@@ -844,7 +877,7 @@ print_summary() {
   if [[ -n "$storage_info" ]]; then printf ' (%s)' "$storage_info"; fi
   printf '\n'
   if [[ -n "$SUMMARY_ADMIN_USER" ]]; then
-    if [[ "$mode" == "install" && -n "$SUMMARY_ADMIN_PASS" ]]; then
+    if [[ ( "$mode" == "install" || "$mode" == "resume" ) && -n "$SUMMARY_ADMIN_PASS" ]]; then
       if [[ -t 3 ]]; then
         printf '  Admin      : %s (Passwort einmalig unten; in der UI änderbar unter Benutzermenü → Change Password)\n' "$SUMMARY_ADMIN_USER"
       else
@@ -868,16 +901,18 @@ print_summary() {
   # umgeleiteter Ausgabe (Pipe/Log) stehen sie ausschließlich in den
   # 0600-Dateien und tauchen in keinem Log auf.
   if [[ -t 3 ]]; then
-    if [[ "$mode" == "install" && -n "$SUMMARY_ADMIN_PASS" ]]; then
+    if [[ ( "$mode" == "install" || "$mode" == "resume" ) && -n "$SUMMARY_ADMIN_PASS" ]]; then
       printf '  Admin-PW   : %s  (einmalig anzeigen – jetzt sicher speichern)\n' "$SUMMARY_ADMIN_PASS" >&3
     fi
     if [[ "$mode" == "install" && -n "$CT_PASSWORD" ]]; then
       printf '  Root-PW    : %s  (Datei %s/%s-root-password, 0600)\n' "$CT_PASSWORD" "$SECRET_STORE" "$APP_SLUG" >&3
     fi
-  elif [[ "$mode" == "install" ]]; then
+  elif [[ "$mode" == "install" || "$mode" == "resume" ]]; then
     printf '  Passwörter : nicht in der umgeleiteten Ausgabe (kein Log-Leak).\n'
     printf '               Admin: /opt/transcribee/admin-credentials.txt im CT (0600)\n'
-    printf '               Root : %s/%s-root-password auf dem Host (0600)\n' "$SECRET_STORE" "$APP_SLUG"
+    if [[ "$mode" == "install" ]]; then
+      printf '               Root : %s/%s-root-password auf dem Host (0600)\n' "$SECRET_STORE" "$APP_SLUG"
+    fi
   fi
 }
 
@@ -942,12 +977,36 @@ action_update() {
   validate_args
   ensure_existing_ct
   load_ct_info
+  NEED_ADMIN="0"
+  if ! pct exec "$CT_ID" -- bash -c 'test -s /opt/transcribee/admin-credentials.txt' 2>/dev/null; then
+    NEED_ADMIN="1"
+    msg_warn "Admin-Zugangsdaten fehlen im CT – Teilinstallation wird fortgesetzt (Admin '${ADMIN_USER}' wird angelegt)."
+    if [[ -z "$ADMIN_PASSWORD" ]]; then
+      if [[ "$NON_INTERACTIVE" != "1" && -t 0 ]]; then
+        local had_x=0
+        if [[ "$-" == *x* ]]; then had_x=1; fi
+        set +x
+        ask_secret ADMIN_PASSWORD "Admin-Passwort für '${ADMIN_USER}'" 12 || die "Passwortabfrage abgebrochen."
+        if [[ "$had_x" == "1" ]]; then set -x; fi
+      fi
+      generate_admin_password
+    fi
+  fi
   prepare_assets
   push_assets update
   run_inner update
   load_ct_info
   verify_stack
-  print_summary update
+  if [[ "${INNER_ADMIN_CREATED:-0}" == "1" ]]; then
+    SUMMARY_ADMIN_USER="$ADMIN_USER"
+    SUMMARY_ADMIN_PASS="$ADMIN_PASSWORD"
+    print_summary resume
+  else
+    print_summary update
+    if [[ "$NEED_ADMIN" == "1" ]]; then
+      msg_warn "Teilinstallation fortgesetzt, aber Admin-Benutzer existierte bereits oder konnte nicht angelegt werden."
+    fi
+  fi
 }
 
 action_status() {
@@ -1034,6 +1093,9 @@ main() {
     update)    action_update ;;
     install)
       if [[ -n "$CT_ID" ]] && pct status "$CT_ID" &>/dev/null; then
+        if ! ct_belongs_to_app "$CT_ID"; then
+          die "ID ${CT_ID} ist bereits durch einen anderen Container belegt – bitte eine andere ID wählen."
+        fi
         if [[ "$DRY_RUN" == "1" ]]; then
           msg_ok "Dry-Run – Container ${CT_ID} existiert bereits; --update würde aktualisieren. Nichts verändert."
           exit 0
