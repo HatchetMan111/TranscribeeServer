@@ -235,12 +235,17 @@ install_files() {
   install -m 0640 "$COMPOSE_SRC" "${OPT_DIR}/docker-compose.yml"
   install -m 0644 "$SERVICE_SRC" "$UNIT_FILE"
 
-  rm -rf "${OPT_DIR}/pwa"
+  # PWA-Dateien in bestehende Pfade schreiben (nicht löschen/neu anlegen):
+  # manifest.webmanifest und sw.js sind einzelne Bind-Mounts in den Container;
+  # ein Löschen/Ersetzen würde dort den alten Inode stehen lassen. In-place-
+  # Schreiben (>) aktualisiert den gemounteten Inode ohne Recreate.
   install -d -m 0755 "${OPT_DIR}/pwa" "${OPT_DIR}/pwa/icons"
-  install -m 0644 "${PWA_SRC_DIR}/manifest.webmanifest" "${OPT_DIR}/pwa/manifest.webmanifest"
+  cat "${PWA_SRC_DIR}/manifest.webmanifest" > "${OPT_DIR}/pwa/manifest.webmanifest"
+  chmod 0644 "${OPT_DIR}/pwa/manifest.webmanifest"
   local icon
   for icon in icon-192.png icon-512.png icon-maskable-512.png apple-touch-icon-180.png; do
-    install -m 0644 "${PWA_SRC_DIR}/icons/${icon}" "${OPT_DIR}/pwa/icons/${icon}"
+    cat "${PWA_SRC_DIR}/icons/${icon}" > "${OPT_DIR}/pwa/icons/${icon}"
+    chmod 0644 "${OPT_DIR}/pwa/icons/${icon}"
   done
   msg_ok "Compose-Datei, systemd-Unit und PWA-Dateien installiert"
 }
@@ -346,14 +351,26 @@ start_stack() {
   local attempt=1
   while (( attempt <= 3 )); do
     if systemctl is-active --quiet "$SERVICE_NAME"; then
-      if (cd "$OPT_DIR" && docker compose up -d --remove-orphans); then
+      if [[ "$MODE" == "update" ]]; then
+        if (cd "$OPT_DIR" && docker compose up -d --remove-orphans --force-recreate backend worker); then
+          msg_ok "Container gestartet (Update: backend/worker neu erstellt, Bind-Mounts frisch)"
+          return 0
+        fi
+      elif (cd "$OPT_DIR" && docker compose up -d --remove-orphans); then
         msg_ok "Container gestartet"
         return 0
       fi
     else
       if systemctl start "$SERVICE_NAME"; then
-        msg_ok "Container gestartet"
-        return 0
+        if [[ "$MODE" == "update" ]]; then
+          if (cd "$OPT_DIR" && docker compose up -d --remove-orphans --force-recreate backend worker); then
+            msg_ok "Container gestartet (Update: backend/worker neu erstellt, Bind-Mounts frisch)"
+            return 0
+          fi
+        else
+          msg_ok "Container gestartet"
+          return 0
+        fi
       fi
     fi
     if (( attempt < 3 )); then
@@ -381,6 +398,24 @@ wait_backend() {
   done
   (cd "$OPT_DIR" && docker compose ps 2>&1) || true
   die "Backend wurde nicht healthy (letzter Status: ${status:-unbekannt})."
+}
+
+verify_web_assets() {
+  STAGE="Web-UI/PWA prüfen"
+  local base="http://localhost:${HOST_PORT}"
+  local root_hdr="" manifest_hdr="" sw_hdr="" icon_hdr=""
+  root_hdr="$(curl -sS --max-time 15 -o /dev/null -w '%{http_code} %{content_type}' "$base/" 2>/dev/null || true)"
+  manifest_hdr="$(curl -sS --max-time 15 -o /dev/null -w '%{http_code} %{content_type}' "$base/manifest.webmanifest" 2>/dev/null || true)"
+  sw_hdr="$(curl -sS --max-time 15 -o /dev/null -w '%{http_code} %{content_type}' "$base/sw.js" 2>/dev/null || true)"
+  icon_hdr="$(curl -sS --max-time 15 -o /dev/null -w '%{http_code} %{content_type}' "$base/icons/icon-192.png" 2>/dev/null || true)"
+  if [[ "$root_hdr" == 200*text/html* \
+        && "$manifest_hdr" == 200*manifest* \
+        && "$sw_hdr" == 200*javascript* \
+        && "$icon_hdr" == 200*image/png* ]]; then
+    msg_ok "Web-UI/PWA-Inhalte geprüft (HTML, Manifest, Service Worker, Icons)"
+  else
+    die "Web-UI/PWA-Prüfung fehlgeschlagen: / ${root_hdr:-?}, manifest ${manifest_hdr:-?}, sw.js ${sw_hdr:-?}, icon ${icon_hdr:-?}"
+  fi
 }
 
 create_admin() {
@@ -499,6 +534,7 @@ main() {
   prepare_ui_patch
   start_stack
   wait_backend
+  verify_web_assets
   create_admin
   verify_login
   wait_worker

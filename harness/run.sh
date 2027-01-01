@@ -253,8 +253,19 @@ case "$url" in
     if [[ -n "$out" && "$out" != "/dev/null" ]]; then cp "$src" "$out"; else cat "$src"; fi
     exit 0 ;;
 esac
-if [[ -n "$write" && "$write" == *http_code* ]]; then
-  if [[ -f "$HS/http_fail" ]]; then printf '000'; else printf '%s' "$(/bin/cat "$HS/http_code" 2>/dev/null || echo 200)"; fi
+ct="text/html; charset=utf-8"
+case "$url" in
+  */manifest.webmanifest*) ct="application/manifest+json" ;;
+  */sw.js*) ct="text/javascript" ;;
+  */icons/*) ct="image/png" ;;
+esac
+code="$(/bin/cat "$HS/http_code" 2>/dev/null || echo 200)"
+if [[ -n "$write" && "$write" == *http_code* && "$write" == *content_type* ]]; then
+  printf '%s %s' "$code" "$ct"
+elif [[ -n "$write" && "$write" == *http_code* ]]; then
+  printf '%s' "$code"
+elif [[ -n "$write" && "$write" == *content_type* ]]; then
+  printf '%s' "$ct"
 fi
 if [[ -n "$out" && "$out" != "/dev/null" ]]; then printf '<!DOCTYPE html><html><head></head><body></body></html>\n' > "$out"; fi
 exit 0
@@ -929,6 +940,7 @@ assert_out "Worker ist verbunden"
 assert_out "systemd-Service transcribee ist aktiv"
 assert_out "HTTP-Check: GET /api/v1/config/ -> 200"
 assert_out "Web-UI + PWA erreichbar (/, manifest.webmanifest, sw.js -> 200)"
+assert_out "Web-UI/PWA-Inhalte geprüft (HTML, Manifest, Service Worker, Icons)"
 assert_out "Container laufen: backend worker db redis"
 assert_docker 1 "docker compose pull --quiet"
 assert_docker 1 "compose exec -T backend sh -c"
@@ -1020,6 +1032,7 @@ CRED_HASH_AFTER="$(sha256sum "$MKROOT/opt/transcribee/admin-credentials.txt" | a
 if [[ "$ENV_HASH_BEFORE" == "$ENV_HASH_AFTER" ]]; then pass ".env unverändert (Hash gleich)"; else fail ".env verändert"; fi
 if [[ "$CRED_HASH_BEFORE" == "$CRED_HASH_AFTER" ]]; then pass "Admin-Credentials unverändert"; else fail "Admin-Credentials verändert"; fi
 assert_docker 1 "docker compose pull"
+assert_docker 1 "--force-recreate backend worker"
 assert_no_docker "transcribee-admin create_user"
 assert_fcontains "$MKROOT/opt/transcribee/.env" "HOST_PORT=8793"
 

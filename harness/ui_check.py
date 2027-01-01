@@ -567,7 +567,7 @@ def run_context(browser_context, kind, document_id, errors, report, preview=Fals
         if kind == "mobile":
             page.set_viewport_size({"width": 390, "height": MOBILE_HEIGHT})
             page.wait_for_timeout(400)
-            page.screenshot(path=str(out / "preview-mobile.png"), full_page=False)
+            page.screenshot(path=str(out / "preview-mobile.png"), full_page=False, scale="css")
             report.append(f"[OK  ] Vorschaubild mobil: {out / 'preview-mobile.png'} (390x844)")
         else:
             page.set_viewport_size({"width": 1440, "height": 900})
