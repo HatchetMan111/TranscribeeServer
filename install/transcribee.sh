@@ -803,7 +803,11 @@ print_summary() {
   printf '\n'
   if [[ -n "$SUMMARY_ADMIN_USER" ]]; then
     if [[ "$mode" == "install" && -n "$SUMMARY_ADMIN_PASS" ]]; then
-      printf '  Admin      : %s (Passwort einmalig unten; in der UI änderbar unter Benutzermenü → Change Password)\n' "$SUMMARY_ADMIN_USER"
+      if [[ -t 3 ]]; then
+        printf '  Admin      : %s (Passwort einmalig unten; in der UI änderbar unter Benutzermenü → Change Password)\n' "$SUMMARY_ADMIN_USER"
+      else
+        printf '  Admin      : %s (Passwort in /opt/transcribee/admin-credentials.txt im CT, 0600)\n' "$SUMMARY_ADMIN_USER"
+      fi
     else
       printf '  Admin      : %s (Passwort unverändert; Datei /opt/transcribee/admin-credentials.txt im CT, 0600)\n' "$SUMMARY_ADMIN_USER"
     fi
@@ -818,12 +822,20 @@ print_summary() {
   printf '               PWA/Offline nur über HTTPS oder localhost (Service Worker); im LAN-HTTP\n'
   printf '               sind Manifest, Icons und Home-Screen-Installation verfügbar.\n'
   printf '               Upstream: %s (AGPL-3.0)\n' "$UPSTREAM_URL"
-  # Geheimnisse nur auf dem ungefilterten Terminal (fd 3), nie in der Logdatei:
-  if [[ "$mode" == "install" && -n "$SUMMARY_ADMIN_PASS" ]]; then
-    printf '  Admin-PW   : %s  (einmalig anzeigen – jetzt sicher speichern)\n' "$SUMMARY_ADMIN_PASS" >&3
-  fi
-  if [[ "$mode" == "install" && -n "$CT_PASSWORD" ]]; then
-    printf '  Root-PW    : %s  (Datei %s/%s-root-password, 0600)\n' "$CT_PASSWORD" "$SECRET_STORE" "$APP_SLUG" >&3
+  # Geheimnisse nur auf einem echten Terminal (fd 3) ausgeben – bei
+  # umgeleiteter Ausgabe (Pipe/Log) stehen sie ausschließlich in den
+  # 0600-Dateien und tauchen in keinem Log auf.
+  if [[ -t 3 ]]; then
+    if [[ "$mode" == "install" && -n "$SUMMARY_ADMIN_PASS" ]]; then
+      printf '  Admin-PW   : %s  (einmalig anzeigen – jetzt sicher speichern)\n' "$SUMMARY_ADMIN_PASS" >&3
+    fi
+    if [[ "$mode" == "install" && -n "$CT_PASSWORD" ]]; then
+      printf '  Root-PW    : %s  (Datei %s/%s-root-password, 0600)\n' "$CT_PASSWORD" "$SECRET_STORE" "$APP_SLUG" >&3
+    fi
+  elif [[ "$mode" == "install" ]]; then
+    printf '  Passwörter : nicht in der umgeleiteten Ausgabe (kein Log-Leak).\n'
+    printf '               Admin: /opt/transcribee/admin-credentials.txt im CT (0600)\n'
+    printf '               Root : %s/%s-root-password auf dem Host (0600)\n' "$SECRET_STORE" "$APP_SLUG"
   fi
 }
 
